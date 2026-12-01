@@ -199,6 +199,22 @@ any already-running instance of the broken behavior is actually replaced:
   don't silently let a known-broken run continue on the assumption that
   "the fix is deployed" already covers it.
 
+### Test completely before saying something is done
+Do not tell the user a change is ready, or ask them to deploy/commit/approve
+it, until it has actually been run and verified — not just written, not just
+plausible from reading the code:
+- Run the real test suite for every service touched (not a subset chosen for
+  speed) and show the pass/fail result, not a summary that omits it.
+- For anything that can't be covered by unit tests (a live API's real
+  response shape, a multi-hour job actually completing, a cluster-level
+  network/build condition), say explicitly that it hasn't been exercised yet
+  — do not imply it's covered because the surrounding code is.
+- "The code looks right" and "I tested it" are different claims. Only make
+  the second one when it's true.
+- If time/cost makes full end-to-end verification impractical before
+  reporting progress, say exactly what was and wasn't verified instead of
+  rounding up to "done."
+
 ### Image builds / deploys
 Once an image is fully built and deployed to Oracle (OCI/OKE), clean up:
 - Locally: remove the build's own leftovers (buildx builder, temp build
