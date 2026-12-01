@@ -159,6 +159,16 @@ def migration_status(db: UnifiedMarketDataDB = Depends(get_db),
     return {"datasets": datasets, "matched": all(row["matched"] for row in datasets)}
 
 
+@app.post("/v1/datasets/{dataset}/integrity/purge-provider")
+def purge_provider(dataset: str, provider: str, db: UnifiedMarketDataDB = Depends(get_db),
+                   _: str = Depends(require_api_key)):
+    ds = _dataset(dataset)
+    rows_removed = db.delete_provider_observations(ds, provider)
+    coverage_rows = db.recompute_coverage(ds)
+    return {"dataset": dataset, "provider": provider, "rows_removed": rows_removed,
+            "coverage_rows_rebuilt": coverage_rows}
+
+
 @app.get("/v1/datasets/{dataset}/integrity/duplicates")
 def duplicates(dataset: str, db: UnifiedMarketDataDB = Depends(get_db),
                _: str = Depends(require_api_key)):

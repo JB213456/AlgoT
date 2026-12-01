@@ -127,6 +127,25 @@ def test_deduplicate_endpoint_is_a_noop_on_already_clean_data(client):
     assert result == {"dataset": "bars", "rows_removed": 0, "coverage_rows_rebuilt": 1}
 
 
+def test_purge_provider_endpoint_removes_only_that_providers_rows(client):
+    bar = {
+        "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+        "timestamp": "2024-01-02T14:30:00Z", "open": 1, "high": 2, "low": 0.5,
+        "close": 1.5, "volume": 100.0, "trade_count": 10, "vwap": 1.5,
+    }
+    client.post("/v1/datasets/bars/write", json={"provider": "sec_edgar_xbrl/companyfacts",
+                                                  "source": "backfill", "records": [bar]})
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill",
+                                                  "records": [{**bar, "timestamp": "2024-01-03T00:00:00Z"}]})
+
+    result = client.post("/v1/datasets/bars/integrity/purge-provider",
+                         params={"provider": "sec_edgar_xbrl/companyfacts"}).json()
+    assert result == {"dataset": "bars", "provider": "sec_edgar_xbrl/companyfacts",
+                       "rows_removed": 1, "coverage_rows_rebuilt": 1}
+    remaining = client.post("/v1/datasets/bars/read", json={"dedup": None}).json()["rows"]
+    assert [r["provider"] for r in remaining] == ["alpaca"]
+
+
 def test_requires_api_key(client):
     client.headers.pop("X-API-Key")
     response = client.post("/v1/tasks", json={

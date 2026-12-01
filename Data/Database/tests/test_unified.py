@@ -412,6 +412,18 @@ def test_financial_statements_distinguishes_comparative_periods_in_one_filing(tm
                         provider="sec_edgar", source="backfill") == 0
 
 
+def test_delete_provider_observations_only_touches_that_provider(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        db.write(Dataset.BARS, [_bar(100.0)], provider="sec_edgar_xbrl/companyfacts", source="backfill")
+        db.write(Dataset.BARS, [_bar(200.0, "2024-01-03T00:00:00Z")], provider="alpaca", source="backfill")
+        assert db.row_count(Dataset.BARS, dedup=None) == 2
+
+        removed = db.delete_provider_observations(Dataset.BARS, "sec_edgar_xbrl/companyfacts")
+        assert removed == 1
+        remaining = db.read(Dataset.BARS, dedup=None)
+        assert remaining["provider"].tolist() == ["alpaca"]
+
+
 def test_invalid_write_does_not_change_observations(tmp_path):
     with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
         with pytest.raises(ValueError, match="missing required column"):

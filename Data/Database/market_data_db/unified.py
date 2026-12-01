@@ -521,6 +521,26 @@ class UnifiedMarketDataDB:
             total += self.remove_duplicate_observations(ds, symbol=symbol)
         return total
 
+    def delete_provider_observations(self, dataset: Dataset | str, provider: str) -> int:
+        """Delete every row for one provider in a dataset -- a full reset,
+        not a dedup pass. For when a provider's past ingestion is known to
+        be wrong in a way no narrower repair can fix (e.g. SEC EDGAR's
+        financial_statements/earnings rows written before period_end_date
+        existed are now ambiguous: two different values share the same key,
+        and nothing in storage says which was ever meant to be which), so
+        the only correct recovery is to clear that provider's rows and
+        re-run its backfill against the fixed write path. Other providers'
+        rows in the same dataset are untouched.
+        """
+        ds = Dataset(dataset)
+        table = f"observations_{ds.value}"
+        with self._lock:
+            deleted = self._con.execute(
+                f'DELETE FROM {table} WHERE provider = ? RETURNING _observation_id',
+                [provider],
+            ).fetchall()
+        return len(deleted)
+
     def recompute_coverage(self, dataset: Dataset | str) -> int:
         """Rebuild this dataset's `coverage` rows directly from its
         observations table, replacing the incrementally-accumulated values.
