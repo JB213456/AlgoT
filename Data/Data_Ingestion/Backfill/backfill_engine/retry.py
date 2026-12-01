@@ -14,12 +14,31 @@ T = TypeVar("T")
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
+DEFAULT_MAX_DELAY_SECONDS = 120.0
+
+
+class RetryAfterTooLong(RuntimeError):
+    """Raised instead of sleeping when a server's own Retry-After exceeds
+    `max_delay`. A provider can send an arbitrarily long Retry-After (one
+    observed in production: ~8 hours for a single LSE request); blindly
+    sleeping for it is exactly the "worker sleeps for hours" anti-pattern
+    req 3's provider cooldowns exist to avoid -- so this is raised instead,
+    carrying the server's own requested delay as `retry_after_seconds`, for
+    a caller to persist as a cooldown (see engine.py's _enter_cooldown) and
+    move on, the same as rate_limit.QuotaExceeded.
+    """
+
+    def __init__(self, message: str, *, retry_after_seconds: float) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
 
 async def retry_request(
     fn: Callable[[], Awaitable[httpx.Response]],
     *,
     max_retries: int = 5,
     base_delay: float = 1.0,
+    max_delay: float = DEFAULT_MAX_DELAY_SECONDS,
     description: str = "request",
 ) -> httpx.Response:
     attempt = 0
@@ -50,6 +69,13 @@ async def retry_request(
                 delay = base_delay * (2 ** (attempt - 1))
         else:
             delay = base_delay * (2 ** (attempt - 1)) + random.uniform(0, 0.5)
+
+        if delay > max_delay:
+            raise RetryAfterTooLong(
+                f"{description}: status {response.status_code} asked for a {delay:.0f}s "
+                f"retry delay, over the {max_delay:.0f}s cap",
+                retry_after_seconds=delay,
+            )
 
         logger.warning(
             "%s: status %d, retry %d/%d in %.1fs", description, response.status_code, attempt, max_retries, delay

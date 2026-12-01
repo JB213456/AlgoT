@@ -10,6 +10,7 @@ from backfill_engine.config import Settings
 from backfill_engine.engine import BackfillEngine
 from backfill_engine.market_db_client import MarketDBClient
 from backfill_engine.rate_limit import TokenBucket
+from backfill_engine.retry import RetryAfterTooLong
 
 
 @pytest.fixture
@@ -99,3 +100,24 @@ async def test_run_skips_providers_that_are_cooling_down(engine):
         stats = await engine.run("AAPL", providers=["lse"], datasets=["bars"], start="2024-01-01",
                                  end="2024-01-02")
     assert stats == []
+
+
+@pytest.mark.asyncio
+async def test_corporate_actions_enters_cooldown_on_retry_after_too_long(engine):
+    """Regression for a production finding: a provider's own Retry-After
+    (observed: ~8 hours from LSE) must become a persisted cooldown, not an
+    in-process wait, for every dataset method that can hit it -- not just
+    bars.
+    """
+    class _FakeProvider:
+        async def fetch_corporate_actions(self, symbol, start, end):
+            raise RetryAfterTooLong("lse: status 429 asked for 28800s", retry_after_seconds=28800.0)
+            yield  # pragma: no cover - makes this an async generator
+
+    engine.providers["lse"] = _FakeProvider()
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        route = mock.post("/v1/providers/lse/cooldown").mock(return_value=Response(200, json={}))
+        stat = await engine.backfill_corporate_actions("lse", "VOD", "2024-01-01", "2024-01-02")
+    assert route.called
+    assert "lse" in engine._cooldowns
+    assert stat.error is not None and "28800" in stat.error

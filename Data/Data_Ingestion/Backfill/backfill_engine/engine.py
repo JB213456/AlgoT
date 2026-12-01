@@ -19,6 +19,7 @@ from .providers.base import DatasetUnavailable, Provider
 from .providers.lse import LSEHistoryLimitError, LSEProvider
 from .providers.sec_edgar import SECEdgarProvider
 from .rate_limit import QuotaExceeded
+from .retry import RetryAfterTooLong
 from .symbol_mapping import classify, lse_market, to_alpaca_symbol, to_lse_symbol
 from .validation import filter_valid_bars
 
@@ -174,6 +175,15 @@ class BackfillEngine:
         reserved = reservation["reserved_per_minute"] if reservation else 0.0
         await bucket.adjust_capacity(bucket.base_rate_per_minute - reserved)
 
+    async def _apply_cooldown(self, stat: RunStats, provider_name: str,
+                              exc: QuotaExceeded | RetryAfterTooLong) -> None:
+        """Shared handling for QuotaExceeded/RetryAfterTooLong: both carry a
+        `retry_after_seconds`, and both mean "stop hitting this provider for
+        a while, persist that, don't block waiting it out in-process."
+        """
+        stat.error = str(exc)
+        await self._enter_cooldown(provider_name, exc.retry_after_seconds, str(exc))
+
     async def _enter_cooldown(self, provider_name: str, retry_after_seconds: float, reason: str) -> None:
         """Persist a provider-level cooldown (see rate_limit.QuotaExceeded) so
         every worker -- this run's remaining symbols, a concurrently-running
@@ -323,13 +333,13 @@ class BackfillEngine:
             except DatasetUnavailable as exc:
                 stat.error = str(exc)
                 logger.warning("%s/%s %s bars unavailable: %s", provider_name, symbol, resolution, exc)
-            except QuotaExceeded as exc:
-                stat.error = str(exc)
-                await self._enter_cooldown(provider_name, exc.retry_after_seconds, str(exc))
+            except (QuotaExceeded, RetryAfterTooLong) as exc:
+                await self._apply_cooldown(stat, provider_name, exc)
                 results.append(stat)
                 # Every other resolution for this provider would hit the same
-                # exhausted quota -- stop here instead of re-discovering it
-                # (and re-setting the same cooldown) once per resolution.
+                # exhausted quota/long Retry-After -- stop here instead of
+                # re-discovering it (and re-setting the same cooldown) once
+                # per resolution.
                 break
             except Exception as exc:  # noqa: BLE001 - surfaced to CLI summary, run continues for other datasets
                 stat.error = str(exc)
@@ -364,6 +374,10 @@ class BackfillEngine:
         except (DatasetUnavailable, NotImplementedError) as exc:
             stat = RunStats(provider=provider_name, dataset="option_bars", symbol=symbol, resolution="n/a",
                              error=f"could not discover contracts: {exc}")
+            return [stat]
+        except (QuotaExceeded, RetryAfterTooLong) as exc:
+            stat = RunStats(provider=provider_name, dataset="option_bars", symbol=symbol, resolution="n/a")
+            await self._apply_cooldown(stat, provider_name, exc)
             return [stat]
 
         # No reliable underlying spot price is modeled on OptionContract, so
@@ -402,6 +416,8 @@ class BackfillEngine:
                     stat.rows = total
                 except DatasetUnavailable as exc:
                     stat.error = str(exc)
+                except (QuotaExceeded, RetryAfterTooLong) as exc:
+                    await self._apply_cooldown(stat, provider_name, exc)
                 results.append(stat)
         return results
 
@@ -421,6 +437,8 @@ class BackfillEngine:
             logger.warning("%s/%s option_chain unavailable: %s", provider_name, symbol, exc)
         except NotImplementedError:
             stat.error = "not supported by this provider"
+        except (QuotaExceeded, RetryAfterTooLong) as exc:
+            await self._apply_cooldown(stat, provider_name, exc)
         return stat
 
     async def backfill_fundamentals(self, provider_name: str, symbol: str) -> RunStats:
@@ -437,6 +455,8 @@ class BackfillEngine:
         except DatasetUnavailable as exc:
             stat.error = str(exc)
             logger.warning("%s/%s fundamentals unavailable: %s", provider_name, symbol, exc)
+        except (QuotaExceeded, RetryAfterTooLong) as exc:
+            await self._apply_cooldown(stat, provider_name, exc)
         return stat
 
     async def backfill_corporate_actions(self, provider_name: str, symbol: str, start: str, end: str) -> RunStats:
@@ -453,6 +473,8 @@ class BackfillEngine:
         except DatasetUnavailable as exc:
             stat.error = str(exc)
             logger.warning("%s/%s corporate_actions unavailable: %s", provider_name, symbol, exc)
+        except (QuotaExceeded, RetryAfterTooLong) as exc:
+            await self._apply_cooldown(stat, provider_name, exc)
         return stat
 
     async def run(self, symbol: str, providers: list[str], datasets: list[str], start: str, end: str,
