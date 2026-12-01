@@ -116,3 +116,33 @@ def test_earnings_event_features_use_prior_history_and_completed_bars(reader):
     assert row["values"]["earnings_surprise_z"] is not None
     assert row["values"]["revenue_surprise_z"] is not None
     assert row["values"]["earnings_car_3d"] is not None
+
+
+def test_observed_iv_surface_uses_matching_provider_and_snapshot(reader):
+    stamp = pd.Timestamp("2026-01-15", tz="UTC")
+    before = pd.Timestamp("2026-01-18", tz="UTC")
+    late = pd.Timestamp("2026-01-21", tz="UTC")
+    reader.tables["options_greeks"] = pd.DataFrame([
+        {"symbol": "ABC", "underlying_symbol": "ABC", "option_symbol": "ABC_C100",
+         "timestamp": stamp, "provider": "lse", "implied_volatility": 0.25,
+         "ingested_at": before},
+        {"symbol": "ABC", "underlying_symbol": "ABC", "option_symbol": "ABC_C110",
+         "timestamp": stamp, "provider": "lse", "implied_volatility": 0.3,
+         "ingested_at": late},
+    ])
+    reader.tables["options_quotes"] = pd.DataFrame([
+        {"symbol": "ABC", "underlying_symbol": "ABC", "option_symbol": "ABC_C100",
+         "timestamp": stamp, "provider": "lse", "strike": 100.0,
+         "expiration": "2026-02-20", "option_type": "call", "bid_price": 2.0,
+         "ask_price": 2.2, "ingested_at": before},
+        {"symbol": "ABC", "underlying_symbol": "ABC", "option_symbol": "ABC_C100",
+         "timestamp": stamp, "provider": "other", "strike": 999.0,
+         "expiration": "2026-02-20", "option_type": "call", "bid_price": 9.0,
+         "ask_price": 9.2, "ingested_at": before},
+    ])
+    result = FeatureEngine(reader).observed_iv_surface("ABC", AS_OF, SNAP)
+    assert len(result["points"]) == 1
+    assert result["points"][0]["provider"] == "lse"
+    assert result["points"][0]["strike"] == 100.0
+    assert result["points"][0]["implied_volatility"] == 0.25
+    assert all(call[3] == SNAP for call in reader.calls)

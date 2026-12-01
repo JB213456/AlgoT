@@ -8,6 +8,8 @@
 #   vault-secrets.sh push-token      store an OCIR auth token (read from stdin)
 #   vault-secrets.sh cosign-key      generate the image signing keypair into Vault
 #   vault-secrets.sh sync            create the Kubernetes Secrets from Vault
+#   vault-secrets.sh feature-key     create the feature API key in Vault once
+#   vault-secrets.sh sync-features   create algot-core feature and pull Secrets
 #   vault-secrets.sh list            list secret names and versions (no values)
 #
 # Terraform owns the vault and its master key; it deliberately does NOT own
@@ -211,6 +213,44 @@ MSG
     echo "remained on disk. Public key written to:"
     echo "  $PUB_DEST"
     echo "Commit the public key -- verification needs it."
+    ;;
+
+  feature-key)
+    existing="$(secret_ocid algot-feature-api-key)"
+    if [[ -n "$existing" && "$existing" != "null" ]]; then
+      echo "Feature API key already exists in Vault; leaving it unchanged."
+    else
+      value="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+      put_secret algot-feature-api-key "$value"
+      unset value
+    fi
+    ;;
+
+  sync-features)
+    command -v kubectl >/dev/null || { echo "FATAL: kubectl not found" >&2; exit 1; }
+    DB_CLIENT_KEY="$(get_secret algot-market-data-db-client-key)"
+    FEATURE_KEY="$(get_secret algot-feature-api-key)"
+    [[ -n "$DB_CLIENT_KEY" && -n "$FEATURE_KEY" && "$DB_CLIENT_KEY" != "$FEATURE_KEY" ]] || {
+      echo "FATAL: missing or duplicate feature/database API keys in Vault" >&2
+      exit 1
+    }
+    printf '%s\0' "$DB_CLIENT_KEY" "$FEATURE_KEY" | python3 -c '
+import base64, json, sys
+db_key, feature_key = sys.stdin.buffer.read().split(b"\0")[:2]
+json.dump({"apiVersion": "v1", "kind": "Secret",
+           "metadata": {"name": "algot-feature-keys", "namespace": "algot-core"},
+           "type": "Opaque", "data": {
+               "database-api-key": base64.b64encode(db_key).decode(),
+               "feature-api-key": base64.b64encode(feature_key).decode()}}, sys.stdout)
+' | kubectl apply --server-side --field-manager=algot-vault-sync -f - >/dev/null
+    kubectl -n algot-data get secret ocir-pull -o json | python3 -c '
+import json, sys
+source = json.load(sys.stdin)
+json.dump({"apiVersion": "v1", "kind": "Secret",
+           "metadata": {"name": "ocir-pull", "namespace": "algot-core"},
+           "type": source["type"], "data": source["data"]}, sys.stdout)
+' | kubectl apply --server-side --field-manager=algot-vault-sync -f - >/dev/null
+    echo "Applied algot-core feature credentials and OCIR pull secret from Vault/cluster."
     ;;
 
   sync)

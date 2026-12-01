@@ -49,6 +49,12 @@ class HistoryBody(ComputeBody):
     dates: list[datetime] = Field(min_length=1, max_length=31)
 
 
+class SurfaceBody(BaseModel):
+    symbol: str
+    as_of: datetime
+    ingestion_snapshot: datetime
+
+
 def create_app(settings: Settings | None = None, reader=None) -> FastAPI:
     settings = settings or Settings.from_env()
     owned_reader = reader is None
@@ -128,6 +134,13 @@ def create_app(settings: Settings | None = None, reader=None) -> FastAPI:
                                      tuple(body.features) if body.features is not None else tuple(sorted(BAR_FEATURES)),
                                      body.market_symbol, body.lookback_days)
             return {"snapshots": engine.history(request, body.dates)}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/v1/options/observed-surface", dependencies=[Depends(authenticate)])
+    def observed_surface(body: SurfaceBody):
+        try:
+            return engine.observed_iv_surface(body.symbol, body.as_of, body.ingestion_snapshot)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -28,7 +28,12 @@ curl -H "X-API-Key: $FEATURE_API_KEY" -H 'Content-Type: application/json' \
 
 `GET /v1/catalogue` lists definitions, dependencies, and availability policy.
 `POST /v1/features/history` accepts the same body plus an ordered `dates` list
-(up to 31 per request). The Python interface is:
+(up to 31 per request). `POST /v1/options/observed-surface` accepts `symbol`,
+`as_of`, and `ingestion_snapshot`; it returns only observed stored contract IV
+points from matching provider, contract, and timestamp rows in the preceding
+seven days. Missing coverage returns an empty `points` list and a reason.
+There is no strike interpolation or synthesized volatility surface. The Python
+interface is:
 
 ```python
 from datetime import datetime, timezone
@@ -41,6 +46,10 @@ result = engine.compute(FeatureRequest(
     datetime(2026, 11, 30, tzinfo=timezone.utc),
     ("return_1d", "realized_vol_20"),
 ))
+surface = engine.observed_iv_surface(
+    "AAPL", datetime(2026, 11, 30, tzinfo=timezone.utc),
+    datetime(2026, 11, 30, tzinfo=timezone.utc),
+)
 reader.close()
 ```
 
@@ -92,7 +101,8 @@ must inspect source coverage before trusting long-horizon raw-price features.
 There is no complete survivorship-safe universe without historical reference
 coverage; absence fails closed. Trades and options surface interpolation are
 not implemented because the current stored data do not establish reliable
-coverage for them.
+coverage for them. The observed option point endpoint reports only source rows
+that exist in the database.
 
 ## Resource and operational bounds
 
@@ -107,11 +117,12 @@ DNS and database egress.
 ## Verification
 
 `PYTHONPATH=Core/Feature_Engineering:Data/Database Data/Database/.venv/bin/python -m pytest -q Core/Feature_Engineering/tests`
-passed **10 tests** on 30 November 2026. These cover the real temporary
+passed **11 tests** on 1 December 2026. These cover the real temporary
 unified DuckDB store through the feature HTTP client contract, source API contract,
 trailing calculations, late ingestion exclusion, reference gating, unavailable
 features, filed-statement period alignment, quote cost, split handling,
-historical batch reuse, earnings event features, and derived-cache reuse. The bounded synthetic benchmark measured
+historical batch reuse, earnings event features, observed IV provider/snapshot
+alignment, and derived-cache reuse. The bounded synthetic benchmark measured
 **0.040 seconds / 385 KB peak Python allocation** for one symbol plus SPY, and
 **2.514 seconds / 9.12 MB peak Python allocation** for 100 symbols plus SPY,
 each with 380 bars. Peak process RSS was **147 MB** in the 100-symbol run.

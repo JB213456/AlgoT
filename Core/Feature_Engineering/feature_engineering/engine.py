@@ -345,7 +345,8 @@ class FeatureEngine:
         if not greeks.empty and not option_quotes.empty and bars is not None and not bars.empty:
             g = greeks[greeks["underlying_symbol"] == symbol]
             oq = option_quotes[option_quotes["underlying_symbol"] == symbol]
-            joined = g.merge(oq[["option_symbol", "timestamp", "strike", "expiration"]], on=["option_symbol", "timestamp"])
+            joined = g.merge(oq[["option_symbol", "timestamp", "provider", "strike", "expiration"]],
+                             on=["option_symbol", "timestamp", "provider"])
             if not joined.empty:
                 price = float(bars.sort_values("timestamp")["close"].iloc[-1])
                 joined = joined[(joined["implied_volatility"] > 0) & (pd.to_datetime(joined["expiration"], utc=True) > end)]
@@ -440,3 +441,42 @@ class FeatureEngine:
                 if row["action_type"] == "dividend":
                     out["dividend_amount"] = _number(row["amount"])
         return out
+
+    def observed_iv_surface(self, symbol: str, as_of: datetime,
+                            ingestion_snapshot: datetime) -> dict[str, Any]:
+        """Return observed contract IV points only; never interpolate missing strikes."""
+        FeatureRequest((symbol,), as_of, ingestion_snapshot, ("option_iv_atm",)).validate(
+            self.max_symbols, self.max_lookback_days)
+        end = as_of.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        reference = self.reader.read("reference", symbols=[symbol], start=None,
+                                     end=end, as_of=ingestion_snapshot)
+        if reference.empty or not reference.sort_values("timestamp").iloc[-1]["active"]:
+            return {"symbol": symbol, "as_of": as_of.isoformat(),
+                    "ingestion_snapshot": ingestion_snapshot.isoformat(),
+                    "points": [], "missing": "no active point-in-time reference row"}
+        start = end - timedelta(days=7)
+        greeks = self.reader.read("options_greeks", symbols=[symbol], start=start,
+                                  end=end, as_of=ingestion_snapshot)
+        quotes = self.reader.read("options_quotes", symbols=[symbol], start=start,
+                                  end=end, as_of=ingestion_snapshot)
+        if len(greeks) + len(quotes) > self.max_rows:
+            raise ValueError("market data response exceeds row limit")
+        if greeks.empty or quotes.empty:
+            return {"symbol": symbol, "as_of": as_of.isoformat(),
+                    "ingestion_snapshot": ingestion_snapshot.isoformat(),
+                    "points": [], "missing": "stored option quotes or Greeks unavailable"}
+        columns = ["option_symbol", "timestamp", "provider", "expiration", "strike", "option_type",
+                   "bid_price", "ask_price"]
+        joined = greeks.merge(quotes[columns], on=["option_symbol", "timestamp", "provider"])
+        joined = joined[(joined["implied_volatility"] > 0) & (joined["strike"] > 0) &
+                        (pd.to_datetime(joined["expiration"], utc=True) > end)]
+        joined = joined.sort_values("timestamp").drop_duplicates(["option_symbol", "provider"], keep="last")
+        points = [{"option_symbol": row.option_symbol, "provider": row.provider,
+                   "observed_at": pd.Timestamp(row.timestamp).isoformat(),
+                   "expiration": str(row.expiration), "strike": _number(row.strike),
+                   "option_type": row.option_type, "implied_volatility": _number(row.implied_volatility),
+                   "bid_price": _number(row.bid_price), "ask_price": _number(row.ask_price)}
+                  for row in joined.itertuples(index=False)]
+        return {"symbol": symbol, "as_of": as_of.isoformat(),
+                "ingestion_snapshot": ingestion_snapshot.isoformat(),
+                "points": points, "missing": None if points else "no valid observed IV contracts"}

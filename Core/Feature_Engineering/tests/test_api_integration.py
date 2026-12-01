@@ -27,7 +27,8 @@ def test_database_http_contract_and_internal_api(reader, tmp_path):
     source.client = httpx.Client(base_url="http://market-data-db", transport=httpx.MockTransport(handler),
                                  headers={"X-API-Key": "database-secret"})
     app = create_app(Settings(feature_api_key="feature-secret", cache_path=str(tmp_path / "cache.db")), source)
-    assert {"/v1/catalogue", "/v1/features/compute", "/v1/features/history", "/metrics"}.issubset(
+    assert {"/v1/catalogue", "/v1/features/compute", "/v1/features/history",
+            "/v1/options/observed-surface", "/metrics"}.issubset(
         {route.path for route in app.routes})
     request = FeatureRequest(("ABC",), datetime(2026, 1, 17, tzinfo=timezone.utc),
                              datetime(2026, 1, 20, tzinfo=timezone.utc), ("return_1d",))

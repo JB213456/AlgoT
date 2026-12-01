@@ -23,7 +23,9 @@ def test_real_unified_db_snapshot_and_feature_client(tmp_path):
             db.write(Dataset.BARS, bars, provider="test", source="backfill")
         db.write(Dataset.REFERENCE, [{"symbol": "ABC", "asset_class": "equity",
                                       "timestamp": first.isoformat(), "active": True,
-                                      "exchange": "X", "name": "ABC", "currency": "USD", "backfill_group": "standard"}],
+                                      "exchange": "X", "name": "ABC", "currency": "USD",
+                                      "backfill_group": "standard", "preferred_provider": None,
+                                      "coverage_start": None}],
                  provider="test", source="backfill")
         snapshot = datetime.now(timezone.utc)
 

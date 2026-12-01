@@ -16,6 +16,7 @@ spec:
         prometheus.io/port: "8080"
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
       securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: features

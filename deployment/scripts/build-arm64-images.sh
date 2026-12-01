@@ -90,6 +90,7 @@ VAULT_ID="$("$TERRAFORM" -chdir="$TF_DIR" output -raw vault_id)"
 ALL_SERVICES=(
   "database:$REPO_ROOT/Data/Database:Dockerfile:python -c 'import market_data_db, duckdb, pyarrow; print(\"ok\")'"
   "ingestion:$REPO_ROOT/Data/Data_Ingestion:Dockerfile:python -c 'import live_ingestion, backfill_engine, ingestion_runtime; print(\"ok\")'"
+  "feature-engineering:$REPO_ROOT/Core/Feature_Engineering:Dockerfile:python -c 'import feature_engineering, feature_engineering.api; print(\"ok\")'"
   "toolbox:$REPO_ROOT/deployment/toolbox:Dockerfile:python -c 'print(\"ok\")'"
 )
 
@@ -107,7 +108,7 @@ else
       fi
     done
     [[ $found -eq 1 ]] || {
-      echo "FATAL: unknown service '$want'. Known: database ingestion toolbox" >&2
+      echo "FATAL: unknown service '$want'. Known: database ingestion feature-engineering toolbox" >&2
       exit 1
     }
   done
@@ -192,6 +193,14 @@ if [[ "$BUILD_MODE" == cluster ]]; then
   # rootless buildkit's pod needs an unconfined seccomp/AppArmor profile,
   # which "baseline" rejects outright (the pod never gets created).
   kubectl label namespace "$BUILD_NS" pod-security.kubernetes.io/enforce=privileged --overwrite
+  # Deny-by-default plus narrow allows (DNS, registry/package-mirror HTTPS),
+  # same model as algot-data's own network-policies.yaml -- see
+  # kubernetes/build/network-policies.yaml for why this exists and
+  # what it deliberately does not open up (req 11: isolate the build without
+  # weakening algot-data's own isolation).
+  echo "==> Applying network isolation to $BUILD_NS"
+  sed "s/namespace: algot-build/namespace: $BUILD_NS/" \
+    "$REPO_ROOT/kubernetes/build/network-policies.yaml" | kubectl apply -f -
   echo "==> Creating the in-cluster arm64 builder"
   docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
   docker buildx create \
