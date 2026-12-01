@@ -70,9 +70,41 @@ data:
     #
     # Durability is unchanged: a real write still produces a new digest and is
     # uploaded on the next tick.
+    #
+    # Nothing ever deleted an old snapshot, so every tick's upload piled up
+    # forever: observed in production as 472 objects / 23GB in under a week,
+    # with the coverage db itself (and so each snapshot) growing to 226MB.
+    # prune_old_checkpoints keeps only the newest CHECKPOINT_KEEP and is
+    # called after every successful upload, in both sidecars that create one.
     set -u
     SRC="$CHECKPOINT_DIR/market_data.sqlite3"
     LAST_DIGEST=""
+
+    prune_old_checkpoints() {
+      oci os object list \
+        --namespace "$OCI_NAMESPACE" \
+        --bucket-name "$BACKUP_BUCKET" \
+        --prefix checkpoints/market_data \
+        --fields name,timeCreated \
+        --all 2>/dev/null \
+      | python3 -c '
+    import json, sys
+    items = json.load(sys.stdin)["data"]
+    items.sort(key=lambda i: i["time-created"])
+    keep = int(sys.argv[1])
+    for i in items[:-keep] if len(items) > keep else []:
+        print(i["name"])
+    ' "${CHECKPOINT_KEEP:-10}" \
+      | while IFS= read -r name; do
+          [ -n "$name" ] || continue
+          oci os object delete \
+            --namespace "$OCI_NAMESPACE" \
+            --bucket-name "$BACKUP_BUCKET" \
+            --name "$name" \
+            --force >/dev/null 2>&1 \
+            && echo "pruned old checkpoint: $name"
+        done
+    }
 
     while true; do
       sleep "$SNAPSHOT_INTERVAL_SECONDS"
@@ -115,6 +147,7 @@ data:
         # Only remember the digest once the bytes are durably in Object
         # Storage, so a failed upload is retried on the next tick.
         LAST_DIGEST="$DIGEST"
+        prune_old_checkpoints
       else
         echo "WARNING: checkpoint upload failed" >&2
       fi
@@ -127,6 +160,32 @@ data:
     # state is never lost to the sidecar's shutdown.
     set -u
     SRC="$CHECKPOINT_DIR/market_data.sqlite3"
+
+    prune_old_checkpoints() {
+      oci os object list \
+        --namespace "$OCI_NAMESPACE" \
+        --bucket-name "$BACKUP_BUCKET" \
+        --prefix checkpoints/market_data \
+        --fields name,timeCreated \
+        --all 2>/dev/null \
+      | python3 -c '
+    import json, sys
+    items = json.load(sys.stdin)["data"]
+    items.sort(key=lambda i: i["time-created"])
+    keep = int(sys.argv[1])
+    for i in items[:-keep] if len(items) > keep else []:
+        print(i["name"])
+    ' "${CHECKPOINT_KEEP:-10}" \
+      | while IFS= read -r name; do
+          [ -n "$name" ] || continue
+          oci os object delete \
+            --namespace "$OCI_NAMESPACE" \
+            --bucket-name "$BACKUP_BUCKET" \
+            --name "$name" \
+            --force >/dev/null 2>&1 \
+            && echo "pruned old checkpoint: $name"
+        done
+    }
 
     upload() {
       [ -f "$SRC" ] || return 0
@@ -153,6 +212,7 @@ data:
         --force >/dev/null 2>&1
       rc=$?
       rm -f /tmp/snapshot.sqlite3
+      [ $rc -eq 0 ] && prune_old_checkpoints
       return $rc
     }
 

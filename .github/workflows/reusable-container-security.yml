@@ -31,9 +31,9 @@ jobs:
         env:
           SERVICE: ${{ inputs.service }}
         run: |
-          case "$SERVICE" in database|ingestion) ;; *) exit 1 ;; esac
+          case "$SERVICE" in database|ingestion|features) ;; *) exit 1 ;; esac
           docker load -i "/tmp/$SERVICE-image.tar"
-          if [ "$SERVICE" = database ]; then IMAGE="algot-database:${{ github.sha }}"; else IMAGE="ingestion-candidate:${{ github.sha }}"; fi
+          if [ "$SERVICE" = database ]; then IMAGE="algot-database:${{ github.sha }}"; elif [ "$SERVICE" = features ]; then IMAGE="algot-feature-engineering:${{ github.sha }}"; else IMAGE="ingestion-candidate:${{ github.sha }}"; fi
           test -n "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')"
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
 

@@ -22,7 +22,7 @@ def _invoke(tmp_path, service, target, image):
 def test_database_staging_dry_run_uses_isolated_volume(tmp_path):
     result = _invoke(tmp_path, 'database', 'staging', f'ghcr.io/jb213456/algot-database@sha256:{DIGEST}')
     assert result.returncode == 0, result.stderr
-    assert 'algot-staging-market-data-lake' in result.stdout
+    assert 'algot-staging-market-data-unified' in result.stdout
     assert 'algot-staging-net' in result.stdout
 
 

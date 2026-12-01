@@ -53,7 +53,7 @@ def _ts():
 
 @pytest.mark.asyncio
 async def test_handle_event_buffers_until_batch_size():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret", batch_size=2)
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret", batch_size=2)
     try:
         trade = _Trade(symbol="AAPL", timestamp=_ts(), price=100.0, size=10)
         sink.handle_event(_Event(_EventType.TRADE, trade))
@@ -64,9 +64,9 @@ async def test_handle_event_buffers_until_batch_size():
 
 @pytest.mark.asyncio
 async def test_flush_posts_buffered_trades():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret")
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             route = mock.post("/v1/datasets/trades/write").mock(return_value=Response(200, json={"rows_written": 1}))
             trade = _Trade(symbol="AAPL", timestamp=_ts(), price=100.0, size=10)
             sink.handle_event(_Event(_EventType.TRADE, trade))
@@ -80,9 +80,9 @@ async def test_flush_posts_buffered_trades():
 
 @pytest.mark.asyncio
 async def test_bar_event_maps_to_bars_dataset_with_timeframe():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret")
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             mock.post("/v1/datasets/bars/write").mock(return_value=Response(200, json={"rows_written": 1}))
             bar = _Bar(symbol="AAPL", timestamp=_ts(), open=1, high=2, low=0.5, close=1.5, volume=100)
             sink.handle_event(_Event(_EventType.BAR, bar))
@@ -93,7 +93,7 @@ async def test_bar_event_maps_to_bars_dataset_with_timeframe():
 
 @pytest.mark.asyncio
 async def test_status_event_is_ignored():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret")
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret")
     try:
         sink.handle_event(_Event(_EventType.STATUS, object()))
         assert all(len(v) == 0 for v in sink._buffers.values())
@@ -103,9 +103,9 @@ async def test_status_event_is_ignored():
 
 @pytest.mark.asyncio
 async def test_flush_with_empty_buffers_makes_no_requests():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret")
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             result = await sink.flush()
             assert result == {}
             assert len(mock.calls) == 0
@@ -115,9 +115,9 @@ async def test_flush_with_empty_buffers_makes_no_requests():
 
 @pytest.mark.asyncio
 async def test_write_drops_batch_after_exhausting_retries():
-    sink = LiveHttpSink("http://market-data-db:8000", "secret", max_retries=1, retry_base_delay=0.01)
+    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret", max_retries=1, retry_base_delay=0.01)
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             mock.post("/v1/datasets/trades/write").mock(return_value=Response(500))
             trade = _Trade(symbol="AAPL", timestamp=_ts(), price=100.0, size=10)
             sink.handle_event(_Event(_EventType.TRADE, trade))

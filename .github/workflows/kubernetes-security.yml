@@ -186,10 +186,13 @@ jobs:
           cluster_name: pss-check
           node_image: kindest/node:v1.34.0
 
-      - name: Create the namespace with restricted enforcement
+      - name: Create namespaces with restricted enforcement
         run: |
           kubectl apply -f kubernetes/namespaces/algot-data.yaml
+          kubectl apply -f kubernetes/features/namespace.yaml
           kubectl get ns algot-data -o jsonpath='{.metadata.labels}'
+          echo
+          kubectl get ns algot-core -o jsonpath='{.metadata.labels}'
           echo
 
       - name: Server-side dry run of every workload
@@ -204,7 +207,7 @@ jobs:
           status=0
           for f in /tmp/rendered-k8s/*; do
             case "$(basename "$f")" in
-              namespaces_*|database_storage.yaml) continue ;;
+              namespaces_*|features_namespace.yaml|database_storage.yaml) continue ;;
             esac
             echo "== $(basename "$f")"
 

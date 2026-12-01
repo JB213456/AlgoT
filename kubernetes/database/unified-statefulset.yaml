@@ -1,0 +1,110 @@
+# Unified database. It writes only under /data/unified on the protected PVC.
+# The old API is scaled to zero, so the PVC is free to follow this pod.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: market-data-db-unified
+  namespace: algot-data
+  labels:
+    app.kubernetes.io/name: market-data-db-unified
+    app.kubernetes.io/part-of: algot
+    app.kubernetes.io/component: database
+spec:
+  replicas: 1
+  serviceName: market-data-db-unified
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: market-data-db-unified
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: market-data-db-unified
+        app.kubernetes.io/part-of: algot
+        app.kubernetes.io/component: database
+    spec:
+      serviceAccountName: market-data-db
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: verified-migration
+          image: __DATABASE_IMAGE__
+          command: [python, -c, "from pathlib import Path; assert Path('/data/unified/.migration-verified').is_file(); assert Path('/data/unified/market_data.duckdb').is_file()"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 128Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+      containers:
+        - name: unified-db
+          image: __DATABASE_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command:
+            - uvicorn
+            - server.unified_app:app
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8001"
+            - --workers
+            - "1"
+            - --no-access-log
+          ports:
+            - name: http
+              containerPort: 8001
+              protocol: TCP
+          env:
+            - name: UNIFIED_DB_PATH
+              value: /data/unified/market_data.duckdb
+            - name: UNIFIED_DB_BACKUP_DIR
+              value: /data/unified/backups
+            - name: MARKET_DATA_DB_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: market-data-db-auth
+                  key: api-keys
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 150m, memory: 384Mi }
+            limits: { cpu: "1", memory: 2Gi }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: market-data-db-data
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi

@@ -39,8 +39,28 @@ def to_alpaca_symbol(symbol: str) -> str:
 # an explicit, non-USD quote currency (e.g. "ETH/BTC").
 _LSE_CRYPTO_QUOTE_FALLBACK = {"USD": "USDT"}
 
+# These canonical symbols are not crypto or US equities in the LSE catalogue.
+# Keep the market and provider spelling together so both the request and the
+# resulting feed label identify the same instrument.
+_LSE_SPECIAL: dict[str, tuple[str, str]] = {
+    "EUR/USD": ("forex", "EUR_USD"),
+    "USD/JPY": ("forex", "USD_JPY"),
+    "XAU/USD": ("commodities", "XAU/USD"),
+    "VIX": ("indices", "VIX"),
+}
+
+
+def lse_market(symbol: str) -> str:
+    symbol = symbol.strip().upper()
+    if symbol in _LSE_SPECIAL:
+        return _LSE_SPECIAL[symbol][0]
+    return "crypto" if classify(symbol).is_crypto else "us_stocks"
+
 
 def to_lse_symbol(symbol: str) -> str:
+    symbol = symbol.strip().upper()
+    if symbol in _LSE_SPECIAL:
+        return _LSE_SPECIAL[symbol][1]
     kind = classify(symbol)
     if kind.is_crypto:
         quote = _LSE_CRYPTO_QUOTE_FALLBACK.get(kind.quote, kind.quote)

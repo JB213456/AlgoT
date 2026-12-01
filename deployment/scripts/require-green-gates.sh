@@ -35,7 +35,7 @@ else
     infrastructure-validate.yml     # terraform fmt/validate, Checkov, free-tier policy tests
     kubernetes-validate.yml         # manifest schema, cost and data-protection invariants
     kubernetes-security.yml         # RBAC, token, network, hardening, Pod Security admission
-    database-migration-validate.yml # schema chain is append-only and non-destructive
+    database-migration-validate.yml # unified schema, API and backup contract
   )
 fi
 

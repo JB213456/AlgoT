@@ -15,8 +15,10 @@ from .market_db_client import build_market_db_client
 from .models import Bar, Dataset
 from .providers.alpaca import AlpacaProvider
 from .providers.base import DatasetUnavailable, Provider
-from .providers.lse import LSEProvider
-from .symbol_mapping import classify, to_alpaca_symbol, to_lse_symbol
+from .providers.lse import LSEHistoryLimitError, LSEProvider
+from .providers.sec_edgar import SECEdgarProvider
+from .rate_limit import QuotaExceeded
+from .symbol_mapping import classify, lse_market, to_alpaca_symbol, to_lse_symbol
 from .validation import filter_valid_bars
 
 logger = logging.getLogger(__name__)
@@ -73,23 +75,30 @@ def _parse_date(s: str) -> datetime:
     raise ValueError(f"unrecognized date format: {s}")
 
 
-def _missing_ranges(existing: Optional[tuple], start: str, end: str) -> list[tuple[str, str]]:
-    """Given existing coverage [min_ts, max_ts] and a requested [start, end],
-    return the sub-range(s) not yet covered. Historical data is treated as
-    immutable, so only the leading/trailing gaps need to be fetched."""
-    if existing is None:
-        return [(start, end)]
-    min_ts, max_ts = existing
+def _missing_ranges(covered: list[tuple[str, str]], start: str, end: str) -> list[tuple[str, str]]:
+    """Given the disjoint [start, end] windows already covered and a requested
+    [start, end], return the sub-range(s) not yet covered. Historical data is
+    treated as immutable, so a covered window never needs re-fetching -- but
+    unlike a single min/max envelope, this can represent a hole left in the
+    middle by a chunk that failed on an earlier run."""
     req_start, req_end = _parse_date(start), _parse_date(end)
-    cov_start, cov_end = _parse_date(min_ts), _parse_date(max_ts)
-    ranges: list[tuple[str, str]] = []
-    if req_start < cov_start:
-        gap_end = min(cov_start - timedelta(seconds=1), req_end)
-        ranges.append((start, gap_end.strftime("%Y-%m-%d")))
-    if req_end > cov_end:
-        gap_start = max(cov_end + timedelta(seconds=1), req_start)
-        ranges.append((gap_start.strftime("%Y-%m-%d"), end))
-    return ranges
+    if req_start >= req_end:
+        return []
+    gaps: list[tuple[str, str]] = []
+    cursor = req_start
+    for cov_start, cov_end in sorted(covered):
+        c_start, c_end = _parse_date(cov_start), _parse_date(cov_end)
+        if c_end < cursor or c_start > req_end:
+            continue
+        if c_start > cursor:
+            gap_end = min(c_start - timedelta(seconds=1), req_end)
+            gaps.append((cursor.strftime("%Y-%m-%d"), gap_end.strftime("%Y-%m-%d")))
+        cursor = max(cursor, c_end + timedelta(seconds=1))
+        if cursor >= req_end:
+            break
+    if cursor < req_end:
+        gaps.append((cursor.strftime("%Y-%m-%d"), end))
+    return gaps
 
 
 def _chunk_range(start: str, end: str, chunk_days: int) -> list[tuple[str, str]]:
@@ -127,7 +136,49 @@ class BackfillEngine:
                 max_concurrent_downloads=settings.lse_max_concurrent_downloads,
                 max_retries=settings.max_retries, retry_base_delay=settings.retry_base_delay_seconds,
             )
+        if settings.sec_edgar_enabled:
+            self.providers["sec_edgar"] = SECEdgarProvider(
+                user_agent=settings.sec_edgar_user_agent or None,
+                max_retries=settings.max_retries, retry_base_delay=settings.retry_base_delay_seconds,
+                cache_dir=settings.sec_edgar_cache_dir or None,
+                ticker_cache_ttl_seconds=settings.sec_edgar_ticker_cache_ttl_seconds,
+            )
         self.market_db_client = build_market_db_client()
+        # Local cache of provider cooldowns discovered this run, so repeated
+        # calls for the same provider (many symbols/resolutions) don't each
+        # round-trip to market_data_db just to re-confirm it's still cooling.
+        self._cooldowns: dict[str, datetime] = {}
+
+    async def _enter_cooldown(self, provider_name: str, retry_after_seconds: float, reason: str) -> None:
+        """Persist a provider-level cooldown (see rate_limit.QuotaExceeded) so
+        every worker -- this run's remaining symbols, a concurrently-running
+        Job for the same provider, live ingestion sharing the provider -- sees
+        it immediately, instead of each discovering the same exhausted quota
+        independently and sleeping/retrying against it.
+        """
+        until = datetime.now(timezone.utc) + timedelta(seconds=retry_after_seconds)
+        self._cooldowns[provider_name] = until
+        if self.market_db_client:
+            await self.market_db_client.set_provider_cooldown(provider_name, until, reason=reason)
+        logger.warning("provider %s entering cooldown until %s: %s", provider_name, until.isoformat(), reason)
+
+    async def _is_cooling_down(self, provider_name: str) -> bool:
+        now = datetime.now(timezone.utc)
+        cached = self._cooldowns.get(provider_name)
+        if cached is not None:
+            if cached > now:
+                return True
+            del self._cooldowns[provider_name]
+        if not self.market_db_client:
+            return False
+        remote = await self.market_db_client.get_provider_cooldown(provider_name)
+        if not remote:
+            return False
+        until = datetime.fromisoformat(remote["cooldown_until"])
+        if until <= now:
+            return False
+        self._cooldowns[provider_name] = until
+        return True
 
     async def close(self) -> None:
         for p in self.providers.values():
@@ -137,7 +188,11 @@ class BackfillEngine:
         self.conn.close()
 
     def _provider_symbol(self, provider_name: str, symbol: str) -> str:
-        return to_alpaca_symbol(symbol) if provider_name == "alpaca" else to_lse_symbol(symbol)
+        if provider_name == "alpaca":
+            return to_alpaca_symbol(symbol)
+        if provider_name == "lse":
+            return to_lse_symbol(symbol)
+        return symbol
 
     def _resolutions_for(self, provider_name: str, symbol: str) -> list[str]:
         if provider_name == "alpaca":
@@ -148,14 +203,23 @@ class BackfillEngine:
                               resolutions: Optional[list[str]] = None, chunk_days: int = 90) -> list[RunStats]:
         provider = self.providers[provider_name]
         provider_symbol = self._provider_symbol(provider_name, symbol)
-        resolutions = resolutions or self._resolutions_for(provider_name, symbol)
-        resolutions = [_normalize_resolution(r, provider_name) for r in resolutions]
+        valid_native = self._resolutions_for(provider_name, symbol)
+        requested = resolutions or valid_native
+        resolutions = []
+        for r in requested:
+            native = _normalize_resolution(r, provider_name)
+            if native not in valid_native:
+                logger.warning("%s/%s: resolution %r (normalized %r) is not valid for provider %s -- skipping",
+                                provider_name, symbol, r, native, provider_name)
+                continue
+            if native not in resolutions:
+                resolutions.append(native)
         results = []
         for resolution in resolutions:
             stat = RunStats(provider=provider_name, dataset="bars", symbol=symbol, resolution=resolution)
             try:
-                existing = db.get_coverage(self.conn, provider_name, provider_name, "bars", symbol, resolution)
-                gaps = _missing_ranges(existing, start, end)
+                covered = db.get_covered_ranges(self.conn, provider_name, provider_name, "bars", symbol, resolution)
+                gaps = _missing_ranges(covered, start, end)
                 if not gaps:
                     logger.info("%s/%s %s %s: already fully covered", provider_name, symbol, resolution, "bars")
                     results.append(stat)
@@ -167,15 +231,13 @@ class BackfillEngine:
                 concurrency = self.settings.alpaca_max_concurrent_requests if provider_name == "alpaca" else 1
                 sem = asyncio.Semaphore(concurrency)
 
-                # LSE needs the market/feed derived from the *canonical* symbol
-                # (e.g. "BTC/USD") since the provider-mapped symbol ("BTCUSDT")
-                # no longer carries the crypto marker LSE's own classifier needs.
-                lse_feed = "crypto" if classify(symbol).is_crypto else "us_stocks"
+                # Derive the LSE market from the canonical symbol before its
+                # provider spelling changes (e.g. EUR/USD -> EUR_USD).
+                lse_feed = lse_market(symbol)
                 feed_override = lse_feed if provider_name == "lse" else None
 
-                async def run_chunk(c_start: str, c_end: str) -> tuple[int, Optional[str], Optional[str]]:
+                async def run_chunk(c_start: str, c_end: str) -> int:
                     rows = 0
-                    cmin = cmax = None
                     async with sem:
                         async for page in provider.fetch_bars(provider_symbol, resolution, c_start, c_end,
                                                                 feed=feed_override):
@@ -184,38 +246,66 @@ class BackfillEngine:
                             ])
                             if not valid:
                                 continue
-                            db.upsert_bars(self.conn, valid)
                             if self.market_db_client:
                                 await self.market_db_client.ingest_many(valid)
                             rows += len(valid)
-                            ts_values = [b.timestamp for b in valid]
-                            cmin = min(ts_values) if cmin is None else min(cmin, min(ts_values))
-                            cmax = max(ts_values) if cmax is None else max(cmax, max(ts_values))
-                    return rows, cmin, cmax
+                    # Recorded per chunk, as soon as it finishes, so a sibling
+                    # chunk failing later (see the gather below) can't erase
+                    # this chunk's already-fetched-and-written progress.
+                    self.conn.commit()
+                    db.record_covered_range(self.conn, provider_name, provider_name, "bars", symbol, resolution,
+                                             c_start, c_end, rows, _now_iso())
+                    return rows
 
-                chunk_results = await asyncio.gather(*(run_chunk(s, e) for s, e in chunks), return_exceptions=True)
                 total_rows = 0
-                min_ts = max_ts = None
-                for res in chunk_results:
-                    if isinstance(res, DatasetUnavailable):
-                        logger.warning("%s %s %s bars: %s", provider_name, symbol, resolution, res)
-                        continue
-                    if isinstance(res, Exception):
-                        raise res
-                    rows, cmin, cmax = res
-                    total_rows += rows
-                    if cmin:
-                        min_ts = cmin if min_ts is None else min(min_ts, cmin)
-                    if cmax:
-                        max_ts = cmax if max_ts is None else max(max_ts, cmax)
-                if total_rows:
-                    db.update_coverage(self.conn, provider_name, provider_name, "bars", symbol, resolution,
-                                        min_ts, max_ts, total_rows, _now_iso())
+                if provider_name == "lse":
+                    # Chunks run oldest-first and the free plan's history
+                    # window has one fixed start, so the first chunk older
+                    # than it already tells us every other chunk before that
+                    # boundary will fail the same way -- skip them instead of
+                    # spending a request (and a slot in the rate limit) on
+                    # each one to rediscover it.
+                    history_limit: Optional[str] = None
+                    skipped = 0
+                    for c_start, c_end in chunks:
+                        if history_limit and c_end <= history_limit:
+                            skipped += 1
+                            continue
+                        try:
+                            total_rows += await run_chunk(c_start, c_end)
+                        except LSEHistoryLimitError as exc:
+                            history_limit = exc.earliest
+                            logger.warning("%s %s %s bars: %s -- skipping earlier chunks", provider_name, symbol,
+                                            resolution, exc)
+                        except DatasetUnavailable as exc:
+                            logger.warning("%s %s %s bars: %s", provider_name, symbol, resolution, exc)
+                    if skipped:
+                        logger.info("%s/%s %s bars: skipped %d chunk(s) before LSE history limit %s",
+                                    provider_name, symbol, resolution, skipped, history_limit)
+                else:
+                    chunk_results = await asyncio.gather(*(run_chunk(s, e) for s, e in chunks),
+                                                           return_exceptions=True)
+                    for res in chunk_results:
+                        if isinstance(res, DatasetUnavailable):
+                            logger.warning("%s %s %s bars: %s", provider_name, symbol, resolution, res)
+                            continue
+                        if isinstance(res, Exception):
+                            raise res
+                        assert isinstance(res, int)  # non-Exception gather results are run_chunk's return value
+                        total_rows += res
                 stat.rows = total_rows
                 logger.info("%s/%s %s bars: +%d rows", provider_name, symbol, resolution, total_rows)
             except DatasetUnavailable as exc:
                 stat.error = str(exc)
                 logger.warning("%s/%s %s bars unavailable: %s", provider_name, symbol, resolution, exc)
+            except QuotaExceeded as exc:
+                stat.error = str(exc)
+                await self._enter_cooldown(provider_name, exc.retry_after_seconds, str(exc))
+                results.append(stat)
+                # Every other resolution for this provider would hit the same
+                # exhausted quota -- stop here instead of re-discovering it
+                # (and re-setting the same cooldown) once per resolution.
+                break
             except Exception as exc:  # noqa: BLE001 - surfaced to CLI summary, run continues for other datasets
                 stat.error = str(exc)
                 logger.error("%s/%s %s bars failed: %s", provider_name, symbol, resolution, exc)
@@ -262,28 +352,28 @@ class BackfillEngine:
             for resolution in resolutions:
                 stat = RunStats(provider=provider_name, dataset="option_bars", symbol=contract.contract_symbol,
                                  resolution=resolution)
-                existing = db.get_coverage(self.conn, provider_name, provider_name, "option_bars",
-                                            contract.contract_symbol, resolution)
-                gaps = _missing_ranges(existing, start, end)
+                covered = db.get_covered_ranges(self.conn, provider_name, provider_name, "option_bars",
+                                                 contract.contract_symbol, resolution)
+                gaps = _missing_ranges(covered, start, end)
                 if not gaps:
                     results.append(stat)
                     continue
                 try:
                     total = 0
-                    cmin = cmax = None
                     for g_start, g_end in gaps:
+                        gap_rows = 0
                         async for page in provider.fetch_option_bars(contract.contract_symbol, resolution,
                                                                        g_start, g_end):
-                            db.upsert_option_bars(self.conn, page)
                             if self.market_db_client:
                                 await self.market_db_client.ingest_many(page)
-                            total += len(page)
-                            ts_values = [b.timestamp for b in page]
-                            cmin = min(ts_values) if cmin is None else min(cmin, min(ts_values))
-                            cmax = max(ts_values) if cmax is None else max(cmax, max(ts_values))
-                    if total:
-                        db.update_coverage(self.conn, provider_name, provider_name, "option_bars",
-                                            contract.contract_symbol, resolution, cmin, cmax, total, _now_iso())
+                            gap_rows += len(page)
+                        # Recorded per gap so a later gap's failure can't erase
+                        # an earlier gap's already-written progress.
+                        self.conn.commit()
+                        db.record_covered_range(self.conn, provider_name, provider_name, "option_bars",
+                                                 contract.contract_symbol, resolution, g_start, g_end,
+                                                 gap_rows, _now_iso())
+                        total += gap_rows
                     stat.rows = total
                 except DatasetUnavailable as exc:
                     stat.error = str(exc)
@@ -297,7 +387,6 @@ class BackfillEngine:
         try:
             total = 0
             async for page in provider.fetch_option_chain(provider_symbol):
-                db.upsert_option_chain(self.conn, page)
                 if self.market_db_client:
                     await self.market_db_client.ingest_many(page)
                 total += len(page)
@@ -316,7 +405,6 @@ class BackfillEngine:
         try:
             total = 0
             async for page in provider.fetch_fundamentals(provider_symbol):
-                db.upsert_fundamentals(self.conn, page)
                 if self.market_db_client:
                     await self.market_db_client.ingest_many(page)
                 total += len(page)
@@ -333,7 +421,6 @@ class BackfillEngine:
         try:
             total = 0
             async for page in provider.fetch_corporate_actions(provider_symbol, start, end):
-                db.upsert_corporate_actions(self.conn, page)
                 if self.market_db_client:
                     await self.market_db_client.ingest_many(page)
                 total += len(page)
@@ -349,6 +436,9 @@ class BackfillEngine:
         for provider_name in providers:
             if provider_name not in self.providers:
                 logger.warning("provider %s not configured (missing credentials) -- skipping", provider_name)
+                continue
+            if await self._is_cooling_down(provider_name):
+                logger.info("provider %s is in cooldown -- skipping %s this run", provider_name, symbol)
                 continue
             if "bars" in datasets:
                 all_stats.extend(await self.backfill_bars(provider_name, symbol, start, end, resolutions))

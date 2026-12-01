@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 import respx
@@ -14,23 +15,49 @@ def test_build_returns_none_without_url(monkeypatch):
 
 
 def test_build_returns_none_without_api_key(monkeypatch):
-    monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db:8000")
+    monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db-unified:8001")
     monkeypatch.delenv("MARKET_DATA_DB_API_KEY", raising=False)
     assert build_market_db_client() is None
 
 
 def test_build_returns_client_when_configured(monkeypatch):
-    monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db:8000")
+    monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db-unified:8001")
     monkeypatch.setenv("MARKET_DATA_DB_API_KEY", "secret")
     client = build_market_db_client()
     assert isinstance(client, MarketDBClient)
 
 
 @pytest.mark.asyncio
-async def test_ingest_bar_posts_to_bars_endpoint():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+async def test_set_provider_cooldown_posts_until_and_reason():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/providers/lse/cooldown").mock(return_value=Response(200, json={}))
+            until = datetime(2099, 1, 1, tzinfo=timezone.utc)
+            await client.set_provider_cooldown("lse", until, reason="daily quota exhausted")
+            body = json.loads(route.calls.last.request.content)
+            assert body["reason"] == "daily quota exhausted"
+            assert body["until"].startswith("2099-01-01")
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_get_provider_cooldown_returns_none_when_absent():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            mock.get("/v1/providers/alpaca/cooldown").mock(return_value=Response(200, json={"cooldown": None}))
+            assert await client.get_provider_cooldown("alpaca") is None
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_ingest_bar_posts_to_bars_endpoint():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             route = mock.post("/v1/datasets/bars/write").mock(return_value=Response(200, json={"rows_written": 1}))
             bar = Bar(provider="alpaca", feed="iex", symbol="AAPL", resolution="1Day",
                       timestamp="2024-01-01T00:00:00Z", open=1, high=2, low=0.5, close=1.5, volume=100)
@@ -45,9 +72,9 @@ async def test_ingest_bar_posts_to_bars_endpoint():
 
 @pytest.mark.asyncio
 async def test_ingest_option_contract_writes_quote_and_greeks():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             mock.post("/v1/datasets/options_quotes/write").mock(return_value=Response(200, json={"rows_written": 1}))
             mock.post("/v1/datasets/options_greeks/write").mock(return_value=Response(200, json={"rows_written": 1}))
             contract = OptionContract(provider="lse", feed="indicative", underlying="AAPL",
@@ -62,9 +89,9 @@ async def test_ingest_option_contract_writes_quote_and_greeks():
 
 @pytest.mark.asyncio
 async def test_ingest_option_contract_without_greeks_skips_greeks_write():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             route = mock.post("/v1/datasets/options_quotes/write").mock(
                 return_value=Response(200, json={"rows_written": 1}))
             contract = OptionContract(provider="lse", feed="indicative", underlying="AAPL",
@@ -79,9 +106,9 @@ async def test_ingest_option_contract_without_greeks_skips_greeks_write():
 
 @pytest.mark.asyncio
 async def test_ingest_fundamental_profile_filters_numeric_fields():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             route = mock.post("/v1/datasets/fundamentals/write").mock(
                 return_value=Response(200, json={"rows_written": 1}))
             import json
@@ -99,9 +126,9 @@ async def test_ingest_fundamental_profile_filters_numeric_fields():
 
 @pytest.mark.asyncio
 async def test_ingest_corporate_action():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             mock.post("/v1/datasets/corporate_actions/write").mock(
                 return_value=Response(200, json={"rows_written": 1}))
             action = CorporateAction(provider="lse", feed="us_stocks", symbol="AAPL", action_type="split",
@@ -114,9 +141,9 @@ async def test_ingest_corporate_action():
 
 @pytest.mark.asyncio
 async def test_ingest_many_propagates_database_failure():
-    client = MarketDBClient("http://market-data-db:8000", "secret", max_retries=0, retry_base_delay=0.01)
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret", max_retries=0, retry_base_delay=0.01)
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             mock.get("/v1/storage/status").mock(return_value=Response(200, json={
                 "backfill_allowed": True, "free_bytes": 20_000_000_000,
                 "minimum_free_bytes": 8_000_000_000,
@@ -132,9 +159,9 @@ async def test_ingest_many_propagates_database_failure():
 
 @pytest.mark.asyncio
 async def test_ingest_many_stops_before_write_when_storage_low():
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000", assert_all_called=False) as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001", assert_all_called=False) as mock:
             mock.get("/v1/storage/status").mock(return_value=Response(200, json={
                 "backfill_allowed": False, "free_bytes": 4_000_000_000,
                 "minimum_free_bytes": 8_000_000_000,
@@ -164,9 +191,9 @@ def _storage_ok(mock):
 @pytest.mark.asyncio
 async def test_ingest_many_batches_into_one_request():
     """475 bars must not become 475 POSTs."""
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             _storage_ok(mock)
             route = mock.post("/v1/datasets/bars/write").mock(
                 side_effect=lambda req: Response(200, json={
@@ -182,9 +209,9 @@ async def test_ingest_many_batches_into_one_request():
 
 @pytest.mark.asyncio
 async def test_ingest_many_respects_batch_size_limit():
-    client = MarketDBClient("http://market-data-db:8000", "secret", max_batch_rows=100)
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret", max_batch_rows=100)
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             _storage_ok(mock)
             route = mock.post("/v1/datasets/bars/write").mock(
                 side_effect=lambda req: Response(200, json={
@@ -202,9 +229,9 @@ async def test_ingest_many_respects_batch_size_limit():
 @pytest.mark.asyncio
 async def test_ingest_many_keeps_datasets_and_providers_separate():
     """A mixed stream must not be merged into one call."""
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             _storage_ok(mock)
             bars = mock.post("/v1/datasets/bars/write").mock(
                 side_effect=lambda req: Response(200, json={
@@ -232,9 +259,9 @@ async def test_ingest_many_keeps_datasets_and_providers_separate():
 @pytest.mark.asyncio
 async def test_ingest_record_still_writes_single_record():
     """Batching must not change the single-record path."""
-    client = MarketDBClient("http://market-data-db:8000", "secret")
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
-        with respx.mock(base_url="http://market-data-db:8000") as mock:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
             route = mock.post("/v1/datasets/bars/write").mock(return_value=Response(200, json={"rows_written": 1}))
             assert await client.ingest_record(_bar()) == 1
             assert len(route.calls) == 1

@@ -25,6 +25,7 @@ import csv
 import io
 import json
 import logging
+from datetime import datetime, timezone
 from typing import AsyncIterator, Optional, Sequence
 
 import httpx
@@ -32,7 +33,7 @@ import httpx
 from ..models import Bar, CorporateAction, FundamentalRecord, OptionBar, OptionContract, Quote, Trade
 from ..rate_limit import RollingQuota, TokenBucket
 from ..retry import retry_request
-from ..symbol_mapping import classify
+from ..symbol_mapping import lse_market
 from .base import DatasetUnavailable, Provider
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,20 @@ BASE_URL = "https://download.londonstrategicedge.com"
 
 
 def _default_market(symbol: str) -> str:
-    kind = classify(symbol)
-    return "crypto" if kind.is_crypto else "us_stocks"
+    return lse_market(symbol)
+
+
+class LSEHistoryLimitError(DatasetUnavailable):
+    """The free plan's history window starts after the requested range.
+
+    Carries the plan's `earliest` date (from the API's error body) so the
+    engine can skip every other chunk older than it instead of spending one
+    request per chunk to rediscover the same boundary.
+    """
+
+    def __init__(self, message: str, earliest: Optional[str]) -> None:
+        super().__init__(message)
+        self.earliest = earliest
 
 
 class LSEProvider(Provider):
@@ -91,7 +104,15 @@ class LSEProvider(Provider):
 
     def _raise_for_status(self, path: str, response: httpx.Response) -> None:
         if response.status_code in (400, 403, 404):
-            raise DatasetUnavailable(f"lse {path}: {response.status_code} {response.text[:200]}")
+            message = f"lse {path}: {response.status_code} {response.text[:200]}"
+            if response.status_code == 403:
+                try:
+                    body = response.json()
+                except (json.JSONDecodeError, ValueError):
+                    body = {}
+                if body.get("code") == "history-limit":
+                    raise LSEHistoryLimitError(message, body.get("earliest"))
+            raise DatasetUnavailable(message)
         response.raise_for_status()
 
     async def discover(self, symbol: str) -> dict:
@@ -197,10 +218,17 @@ class LSEProvider(Provider):
     async def fetch_fundamentals(self, symbol: str) -> AsyncIterator[Sequence[FundamentalRecord]]:
         csv_text = await self._export({"dataset": "company_profiles", "symbol": symbol, "format": "csv"},
                                         path="/v3/reference/export")
+        # The export has no as_of column at all -- a company profile is
+        # current-state reference data, not a dated record -- so rec.get
+        # always returned "", which market_db_client._parse_ts has no
+        # fallback for and crashed on (every symbol, every run). The fetch
+        # time is the only correct "as of" for a point-in-time snapshot of
+        # current-state data.
+        fetched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         reader = csv.DictReader(io.StringIO(csv_text))
         page = [
             FundamentalRecord(
-                provider=self.name, feed="reference", symbol=symbol, as_of=rec.get("as_of", ""),
+                provider=self.name, feed="reference", symbol=symbol, as_of=rec.get("as_of") or fetched_at,
                 statement_type="profile", period=rec.get("period", "latest"), fields_json=json.dumps(rec),
             )
             for rec in reader

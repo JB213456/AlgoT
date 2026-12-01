@@ -20,5 +20,6 @@ jobs:
           case "$SERVICE" in
             database) python -m pip install -c Data/Database/constraints.lock -e './Data/Database[server,dev]' && python -m pytest -q Data/Database/tests/test_concurrency.py ;;
             ingestion) python -m pip install -r Data/Data_Ingestion/ci-requirements.txt && python -m pip install --no-deps -e Data/Data_Ingestion/Live -e Data/Data_Ingestion/Backfill -e Data/Data_Ingestion && python Data/Data_Ingestion/ci/benchmark.py ;;
+            features) python -m pip install -r Core/Feature_Engineering/requirements.lock && python -m pip install --no-deps -e Core/Feature_Engineering && python -m pip install 'pytest>=8,<10' && python Core/Feature_Engineering/benchmarks/bench_features.py ;;
             *) exit 1 ;;
           esac

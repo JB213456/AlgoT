@@ -1,0 +1,182 @@
+"""Contract checks for the single-file database."""
+from datetime import datetime, timezone
+
+import pandas as pd
+import pytest
+
+from market_data_db.schema import Dataset
+from market_data_db.unified import UnifiedDBConfig, UnifiedMarketDataDB
+
+
+def _bar(close: float, ts: str = "2024-01-02T14:30:00Z") -> dict:
+    return {
+        "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+        "timestamp": ts, "open": close, "high": close, "low": close,
+        "close": close, "volume": 100.0, "trade_count": 10, "vwap": close,
+    }
+
+
+def test_unified_keeps_every_version_and_reopens(tmp_path):
+    path = tmp_path / "new" / "market_data.duckdb"
+    old_path = tmp_path / "old" / "metadata.sqlite"
+    config = UnifiedDBConfig(path=path)
+    with UnifiedMarketDataDB(config) as db:
+        assert db.write(Dataset.BARS, [_bar(100.0)], provider="alpaca", source="backfill") == 1
+        cutoff = datetime.now(timezone.utc)
+        assert db.write(Dataset.BARS, [_bar(101.0)], provider="alpaca", source="backfill") == 1
+        assert db.write(Dataset.BARS, [_bar(102.0)], provider="other", source="live") == 1
+        assert db.row_count(Dataset.BARS, dedup=None) == 3
+        assert db.row_count(Dataset.BARS, dedup="exact") == 2
+        assert db.row_count(Dataset.BARS, dedup="canonical") == 1
+        assert sorted(db.read(Dataset.BARS, symbols=["AAPL"], dedup="exact")["close"].tolist()) == [101.0, 102.0]
+        assert db.read(Dataset.BARS, symbols=["AAPL"])["close"].tolist() == [102.0]
+        assert db.point_in_time(Dataset.BARS, cutoff, symbols=["AAPL"])["close"].tolist() == [100.0]
+        assert db.read(Dataset.BARS, start=datetime(2025, 1, 1, tzinfo=timezone.utc)).empty
+        coverage = db.coverage(Dataset.BARS, "AAPL")
+        assert int(coverage.row_count.sum()) == 3
+    with UnifiedMarketDataDB(config) as db:
+        assert db.row_count(Dataset.BARS, dedup=None) == 3
+        assert db.get_latest(Dataset.BARS, "AAPL")["close"] == 102.0
+    assert path.exists()
+    assert not old_path.exists()
+
+
+def test_unified_preserves_nanosecond_trade_timestamp(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        stamp = "2024-01-02T14:30:00.123456789Z"
+        record = {
+            "symbol": "AAPL", "asset_class": "equity", "timestamp": stamp,
+            "price": 100.0, "size": 1.0, "exchange": "X",
+            "trade_id": "one", "conditions": None, "tape": "C",
+        }
+        db.write(Dataset.TRADES, [record], provider="alpaca", source="live")
+        row = db.read(Dataset.TRADES, symbols=["AAPL"]).iloc[0]
+        assert row["timestamp"] == pd.Timestamp(stamp)
+
+
+def test_write_is_idempotent_but_keeps_corrections(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        bar = _bar(100.0)
+        assert db.write(Dataset.BARS, [bar], provider="alpaca", source="backfill") == 1
+        # Re-sending the exact same observation (a retried request, a re-run
+        # backfill chunk) must not create a second row.
+        assert db.write(Dataset.BARS, [dict(bar)], provider="alpaca", source="backfill") == 0
+        assert db.row_count(Dataset.BARS, dedup=None) == 1
+        # Two identical rows in the same batch collapse to one insert too.
+        assert db.write(Dataset.BARS, [dict(bar), dict(bar)], provider="alpaca", source="backfill") == 0
+        assert db.row_count(Dataset.BARS, dedup=None) == 1
+        # A correction keeps the same primary key but changes a value column,
+        # so it must still be inserted as a new row, not skipped.
+        corrected = dict(bar, close=105.0)
+        assert db.write(Dataset.BARS, [corrected], provider="alpaca", source="backfill") == 1
+        assert db.row_count(Dataset.BARS, dedup=None) == 2
+        assert sorted(db.read(Dataset.BARS, symbols=["AAPL"], dedup="exact")["close"].tolist()) == [105.0]
+
+
+def test_task_queue_enqueue_is_idempotent_and_claim_orders_by_priority(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        low_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end, timeframe="1Min", priority=100)
+        again_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end, timeframe="1Min", priority=100)
+        assert low_id == again_id
+        high_id = db.enqueue_task("alpaca", "bars", "MSFT", start, end, timeframe="1Min", priority=1)
+
+        [claimed] = db.claim_tasks("worker-1", lease_seconds=60, limit=1)
+        assert claimed["id"] == high_id
+        assert claimed["status"] == "leased"
+        assert claimed["lease_owner"] == "worker-1"
+
+        # The low-priority task is still queued; the high-priority one is
+        # leased and not re-claimable by a second worker.
+        remaining = db.claim_tasks("worker-2", lease_seconds=60, limit=5)
+        assert [t["id"] for t in remaining] == [low_id]
+
+
+def test_task_lifecycle_complete_fail_and_defer(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+
+        done_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end, max_attempts=2)
+        db.claim_tasks("w", lease_seconds=60)
+        db.complete_task(done_id)
+        assert db.list_tasks(status="done")[0]["id"] == done_id
+
+        retry_id = db.enqueue_task("alpaca", "bars", "TSLA", start, end, max_attempts=2)
+        db.claim_tasks("w", lease_seconds=60)
+        db.fail_task(retry_id, "transient error", retry=True)
+        retried = db.list_tasks(status="pending")
+        assert retried and retried[0]["id"] == retry_id and retried[0]["last_error"] == "transient error"
+
+        db.claim_tasks("w", lease_seconds=60)
+        db.fail_task(retry_id, "still broken", retry=True)  # attempt_count now == max_attempts
+        failed = db.list_tasks(status="failed")
+        assert failed and failed[0]["id"] == retry_id
+
+        deferred_id = db.enqueue_task("lse", "bars", "VOD", start, end)
+        db.claim_tasks("w", lease_seconds=60, providers=["lse"])
+        future = datetime.now(timezone.utc) + pd.Timedelta(hours=1)
+        db.defer_task(deferred_id, future, reason="daily quota exhausted")
+        # Not claimable before available_at even though it's back to queued.
+        assert db.claim_tasks("w", lease_seconds=60, providers=["lse"]) == []
+        deferred = db.list_tasks(status="deferred")
+        assert deferred[0]["last_error"] == "daily quota exhausted"
+
+
+def test_expired_lease_is_reclaimable(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        task_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end)
+        [claimed] = db.claim_tasks("crashed-worker", lease_seconds=-1, limit=1)
+        assert claimed["id"] == task_id
+        # Lease already expired (negative duration): a new worker can claim it.
+        [reclaimed] = db.claim_tasks("worker-2", lease_seconds=60, limit=1)
+        assert reclaimed["id"] == task_id
+        assert reclaimed["lease_owner"] == "worker-2"
+
+
+def test_provider_cooldown_blocks_claims_until_it_expires(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        task_id = db.enqueue_task("lse", "bars", "VOD", start, end)
+
+        future = datetime.now(timezone.utc) + pd.Timedelta(hours=2)
+        db.set_provider_cooldown("lse", future, reason="daily quota exhausted")
+        assert db.get_provider_cooldown("lse")["reason"] == "daily quota exhausted"
+        # LSE is cooling down, but a different provider's task is unaffected.
+        assert db.claim_tasks("w", lease_seconds=60, providers=["lse"]) == []
+        other_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end)
+        [claimed] = db.claim_tasks("w", lease_seconds=60)
+        assert claimed["id"] == other_id
+
+        db.clear_provider_cooldown("lse")
+        assert db.get_provider_cooldown("lse") is None
+        [claimed_lse] = db.claim_tasks("w", lease_seconds=60, providers=["lse"])
+        assert claimed_lse["id"] == task_id
+
+
+def test_invalid_write_does_not_change_observations(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        with pytest.raises(ValueError, match="missing required column"):
+            db.write(Dataset.BARS, [{"symbol": "AAPL"}], provider="alpaca", source="live")
+        assert db.row_count(Dataset.BARS, dedup=None) == 0
+        assert db._con.execute("SELECT status FROM ingestion_runs").fetchone()[0] == "error"
+
+
+def test_backup_restores_all_versions(tmp_path):
+    config = UnifiedDBConfig(path=tmp_path / "live.duckdb")
+    snapshot = tmp_path / "backup.duckdb"
+    with UnifiedMarketDataDB(config) as db:
+        db.write(Dataset.BARS, [_bar(100.0)], provider="alpaca", source="backfill")
+        cutoff = datetime.now(timezone.utc)
+        db.write(Dataset.BARS, [_bar(101.0)], provider="alpaca", source="backfill")
+        db.backup(snapshot)
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=snapshot)) as restored:
+        assert restored.row_count(Dataset.BARS, dedup=None) == 2
+        assert restored.point_in_time(Dataset.BARS, cutoff, symbols=["AAPL"])["close"].tolist() == [100.0]
+        assert restored.read(Dataset.BARS, symbols=["AAPL"])["close"].tolist() == [101.0]
+
+

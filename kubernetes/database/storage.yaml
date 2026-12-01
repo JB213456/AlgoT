@@ -32,7 +32,7 @@ kind: PersistentVolume
 metadata:
   name: market-data-db-pv
   labels:
-    app.kubernetes.io/name: market-data-db
+    app.kubernetes.io/name: market-data-db-unified
     algot.io/protected: "true"
 spec:
   capacity:
@@ -61,7 +61,7 @@ metadata:
   name: market-data-db-data
   namespace: algot-data
   labels:
-    app.kubernetes.io/name: market-data-db
+    app.kubernetes.io/name: market-data-db-unified
   annotations:
     algot.io/protected: "Deleting this claim does not delete the market data; the PV and OCI volume are retained."
 spec:

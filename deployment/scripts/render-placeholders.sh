@@ -32,6 +32,7 @@ while IFS= read -r -d '' f; do
   dst="$OUT_DIR/$(printf '%s' "$rel" | tr '/' '_')"
   sed -e "s|__DATABASE_IMAGE__|$REG/algot-database@sha256:$ZERO|g" \
       -e "s|__INGESTION_IMAGE__|$REG/algot-ingestion@sha256:$ZERO|g" \
+      -e "s|__FEATURES_IMAGE__|$REG/algot-feature-engineering@sha256:$ZERO|g" \
       -e "s|__TOOLBOX_IMAGE__|$REG/algot-toolbox@sha256:$ZERO|g" \
       -e 's|__DATABASE_VOLUME_OCID__|ocid1.volume.oc1.uk-london-1.placeholder|g' \
       -e 's|__OCI_NAMESPACE__|placeholderns|g' \

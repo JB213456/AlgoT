@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
@@ -38,6 +39,12 @@ def _provider_key(obj: Any) -> str:
 
 
 def _infer_asset_class(symbol: str) -> str:
+    if symbol in ("EUR/USD", "USD/JPY"):
+        return "forex"
+    if symbol == "XAU/USD":
+        return "commodity"
+    if symbol == "VIX":
+        return "index"
     return "crypto" if "/" in symbol else "equity"
 
 
@@ -181,10 +188,18 @@ class MarketDBClient:
         max_retries: int = 5,
         retry_base_delay: float = 1.0,
         max_batch_rows: int | None = None,
+        capacity_check_ttl: float = 60.0,
     ) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, headers={"X-API-Key": api_key}, timeout=60.0)
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
+        # ingest_many is called once per provider page, so a naive check-every-
+        # call would add a full round trip per page on top of the write itself.
+        # Disk usage doesn't change that fast, so a clean "capacity OK" result
+        # is cached for this long; a suspended/low-capacity result is never
+        # cached, so a real shortage is still detected on the very next call.
+        self._capacity_check_ttl = capacity_check_ttl
+        self._capacity_ok_until = 0.0
         # Rows per write request. The database accepts a whole batch in one
         # call, so this trades a little request memory for far fewer round
         # trips (see ingest_many).
@@ -199,6 +214,8 @@ class MarketDBClient:
         await self._client.aclose()
 
     async def assert_backfill_capacity(self) -> None:
+        if time.monotonic() < self._capacity_ok_until:
+            return
         response = await self._client.get("/v1/storage/status")
         response.raise_for_status()
         status = response.json()
@@ -207,10 +224,51 @@ class MarketDBClient:
                 f"backfill suspended: database free space {status.get('free_bytes')} bytes "
                 f"is below the safety threshold {status.get('minimum_free_bytes')} bytes"
             )
+        self._capacity_ok_until = time.monotonic() + self._capacity_check_ttl
+
+    async def set_provider_cooldown(self, provider: str, until: datetime, *, reason: str | None = None) -> None:
+        response = await retry_request(
+            lambda: self._client.post(f"/v1/providers/{provider}/cooldown",
+                                        json={"until": _parse_ts(until), "reason": reason}),
+            max_retries=self._max_retries, base_delay=self._retry_base_delay,
+            description=f"market_data_db set cooldown {provider}",
+        )
+        response.raise_for_status()
+
+    async def get_provider_cooldown(self, provider: str) -> Optional[dict]:
+        response = await retry_request(
+            lambda: self._client.get(f"/v1/providers/{provider}/cooldown"),
+            max_retries=self._max_retries, base_delay=self._retry_base_delay,
+            description=f"market_data_db get cooldown {provider}",
+        )
+        response.raise_for_status()
+        return response.json().get("cooldown")
+
+    async def read(self, dataset: str, **filters: Any) -> list[dict]:
+        """Read rows back from market_data_db (e.g. the REFERENCE dataset's
+        symbol registry), via the existing /v1/datasets/{dataset}/read
+        endpoint. `filters` are passed straight through as the request body
+        (symbols, providers, sources, start, end, as_of, dedup, columns,
+        limit) -- see server/unified_app.py's ReadRequest.
+        """
+        response = await retry_request(
+            lambda: self._client.post(f"/v1/datasets/{dataset}/read", json=filters),
+            max_retries=self._max_retries, base_delay=self._retry_base_delay,
+            description=f"market_data_db read {dataset}",
+        )
+        response.raise_for_status()
+        return response.json().get("rows", [])
 
     async def _write(self, dataset: str, records: list[dict], provider: str, source: str = "backfill") -> int:
         if not records:
             return 0
+        # Without this, the server defaults ingested_at to wall-clock "now" for
+        # every row, which makes point-in-time reads see nothing before
+        # whatever day the backfill happened to run on. Stamping it from the
+        # record's own event time instead makes backfilled rows look like they
+        # were known as of their own timestamp, the same as live-ingested ones.
+        for record in records:
+            record.setdefault("ingested_at", record["timestamp"])
         response = await retry_request(
             lambda: self._client.post(f"/v1/datasets/{dataset}/write",
                                         json={"provider": provider, "source": source, "records": records}),

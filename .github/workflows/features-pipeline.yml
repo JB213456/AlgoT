@@ -1,17 +1,40 @@
-name: Features pipeline (inactive)
+name: Feature Engineering pipeline
 on:
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 jobs:
-  source-gate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  ci:
+    uses: ./.github/workflows/reusable-ci.yml
+    with: {service: features}
+  security:
+    uses: ./.github/workflows/reusable-security.yml
+    with: {service: features}
+  build:
+    needs: [ci, security]
+    uses: ./.github/workflows/reusable-docker-build.yml
+    with: {service: features}
+  arm64-build:
+    needs: [ci, security]
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Require tracked service source before enabling pipeline
-        run: |
-          test -n "$(git ls-files 'Core/Feature_Engineering/')"
-          echo 'features requires service-specific CI, security, build, performance and deployment jobs before release.' >&2
-          exit 1
+      - run: docker build --pull --platform linux/arm64 -t algot-feature-engineering:arm64 Core/Feature_Engineering
+      - run: docker run --rm --platform linux/arm64 --entrypoint python algot-feature-engineering:arm64 -c 'import feature_engineering; print(feature_engineering.__all__)'
+  container-security:
+    needs: build
+    uses: ./.github/workflows/reusable-container-security.yml
+    with: {service: features}
+  performance:
+    needs: ci
+    uses: ./.github/workflows/reusable-performance.yml
+    with: {service: features}
+  quality-gate:
+    if: always()
+    needs: [ci, security, build, arm64-build, container-security, performance]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ needs.ci.result }},${{ needs.security.result }},${{ needs.build.result }},${{ needs['arm64-build'].result }},${{ needs['container-security'].result }},${{ needs.performance.result }}
+        run: test "$RESULTS" = 'success,success,success,success,success,success'

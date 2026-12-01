@@ -40,7 +40,7 @@ spec:
               requiredDuringSchedulingIgnoredDuringExecution:
                 - labelSelector:
                     matchLabels:
-                      app.kubernetes.io/name: market-data-db
+                      app.kubernetes.io/name: market-data-db-unified
                   topologyKey: kubernetes.io/hostname
           securityContext:
             runAsNonRoot: true
@@ -63,7 +63,7 @@ spec:
                 - name: OCI_NAMESPACE
                   value: __OCI_NAMESPACE__
                 - name: DB_URL
-                  value: http://market-data-db.algot-data.svc.cluster.local:8000
+                  value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
               envFrom:
                 - secretRef:
                     name: market-data-db-client

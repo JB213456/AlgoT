@@ -29,7 +29,20 @@ class TokenBucket:
 
 
 class QuotaExceeded(RuntimeError):
-    """Raised when a hard free-tier quota (rows/day, bytes/week) would be exceeded."""
+    """Raised when a hard free-tier quota (rows/day, bytes/week) would be exceeded.
+
+    `retry_after_seconds` is a conservative upper bound on how long until this
+    specific quota window has room again (the window length itself, measured
+    from now) -- callers persist a cooldown until wall-clock now + this many
+    seconds (see UnifiedMarketDataDB.set_provider_cooldown) instead of
+    blocking in-process, since the real reset time (when the oldest event in
+    the window ages out) can't be computed without assuming steady usage, and
+    this bound never resumes a provider early.
+    """
+
+    def __init__(self, message: str, *, retry_after_seconds: float) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
 
 
 class RollingQuota:
@@ -50,7 +63,8 @@ class RollingQuota:
             if used + amount > self.limit:
                 raise QuotaExceeded(
                     f"would exceed quota of {self.limit} within {self.window_seconds}s "
-                    f"(used={used}, requested={amount})"
+                    f"(used={used}, requested={amount})",
+                    retry_after_seconds=self.window_seconds,
                 )
             self._events.append((now, amount))
 

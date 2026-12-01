@@ -41,19 +41,20 @@ RUN pip install --no-index --find-links=/wheels 'market-data-db[server]==0.1.0' 
     && rm -rf /wheels
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY scripts /app/scripts
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-ENV MARKET_DATA_DB_ROOT=/data \
+ENV UNIFIED_DB_PATH=/data/market_data.duckdb \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8001
 
 RUN mkdir -p /data && chown -R algotdb:algotdb /data /app
 VOLUME ["/data"]
 
 USER 10001:10001
-EXPOSE 8000
+EXPOSE 8001
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/health',timeout=3)"]
+    CMD ["python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8001')+'/health',timeout=3)"]
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

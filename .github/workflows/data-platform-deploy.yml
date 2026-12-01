@@ -170,7 +170,7 @@ jobs:
       - name: Record the current revision for rollback
         run: |
           mkdir -p /tmp/rollback
-          kubectl -n algot-data get statefulset market-data-db -o json > /tmp/rollback/database.json 2>/dev/null || echo '{}' > /tmp/rollback/database.json
+          kubectl -n algot-data get statefulset market-data-db-unified -o json > /tmp/rollback/database.json 2>/dev/null || echo '{}' > /tmp/rollback/database.json
           kubectl -n algot-data get deployment data-ingestion -o json > /tmp/rollback/ingestion.json 2>/dev/null || echo '{}' > /tmp/rollback/ingestion.json
 
       # The identity of the bound market data volume, recorded before
@@ -194,11 +194,8 @@ jobs:
       - name: Verify deployment health
         run: bash deployment/scripts/verify-deployment.sh
 
-      # Cross-service: exercises the ingestion wire payload through the
-      # database's ClusterIP Service from a client pod, plus backup/restore,
-      # the volume-expansion guard and pod-replacement recovery. Its own
-      # synthetic rows are isolated behind an itest-<run id> provider and
-      # removed afterwards; pre-existing market data is never written to.
+      # Exercises the unified database API from an isolated client pod.
+      # Synthetic records use a unique test symbol and provider.
       #
       # Only meaningful when the database is part of this deployment.
       - name: Cross-service integration tests
@@ -226,8 +223,8 @@ jobs:
           status=0
 
           if [[ "$COMPONENT" == "both" || "$COMPONENT" == "database" ]]; then
-            kubectl -n algot-data rollout undo statefulset/market-data-db || status=1
-            kubectl -n algot-data rollout status statefulset/market-data-db --timeout=600s || status=1
+            kubectl -n algot-data rollout undo statefulset/market-data-db-unified || status=1
+            kubectl -n algot-data rollout status statefulset/market-data-db-unified --timeout=600s || status=1
           else
             echo "database not deployed by this run; left alone"
           fi

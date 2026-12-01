@@ -66,8 +66,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 512Mi }
+            # Checkpoint snapshots are whole copies of the coverage sqlite
+            # file and keep growing as ingestion history grows (observed:
+            # 226MB after one backfill run). 512Mi left no headroom over the
+            # OCI CLI's own footprint plus dirty-page writeback for that
+            # download and OOMKilled on every attempt (exit 137).
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 1536Mi }
           volumeMounts:
             - { name: checkpoints, mountPath: /data }
             - { name: scripts, mountPath: /scripts, readOnly: true }
@@ -108,19 +113,23 @@ spec:
           image: __INGESTION_IMAGE__
           # Overrides the image's live-ingestion entrypoint. Writes the
           # done-marker on exit so the sidecar can make a final upload,
-          # and preserves the CLI's own exit status.
+          # and preserves the CLI's own exit status. "$0" is args[1] below
+          # (market-backfill by default); run-backfill.sh and
+          # run-group-backfill.sh each set it to the console script they
+          # want this Job to run, so the same template serves a single
+          # --symbol backfill and a whole backfill group/full run.
           command: [/bin/sh, -c]
           args:
             - |
               set -u
-              market-backfill "$@"
+              "$0" "$@"
               status=$?
               date -u +%Y-%m-%dT%H:%M:%SZ > "$DONE_MARKER"
               exit $status
             - market-backfill
           env:
             - name: MARKET_DATA_DB_URL
-              value: http://market-data-db.algot-data.svc.cluster.local:8000
+              value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
             - name: BACKFILL_DB_PATH
               value: /data/backfill_coverage/market_data.sqlite3
             - name: DONE_MARKER
@@ -132,13 +141,20 @@ spec:
             - name: LSE_MAX_CONCURRENT_DOWNLOADS
               value: "1"
             - name: ALPACA_MAX_CONCURRENT_REQUESTS
-              value: "2"
+              # Serialise per-symbol chunks to limit database write pressure.
+              value: "1"
             - name: ALPACA_REST_RATE_LIMIT_PER_MINUTE
               value: "100"
             - name: LSE_RATE_LIMIT_PER_MINUTE
               value: "60"
             - name: BACKFILL_MAX_RETRIES
               value: "5"
+            # Free, no key -- SEC requires a descriptive contact in the
+            # User-Agent or it may throttle/block the requests.
+            - name: SEC_EDGAR_ENABLED
+              value: "true"
+            - name: SEC_EDGAR_USER_AGENT
+              value: "algot-data-platform ops@algot.io"
           envFrom:
             - secretRef: { name: alpaca-credentials }
             - secretRef: { name: lse-credentials }

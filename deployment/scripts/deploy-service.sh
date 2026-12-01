@@ -16,8 +16,8 @@ env_file="$config_root/$target/$service.env"
 name="algot-$target-$service"
 network="algot-$target-net"
 if [[ "$service" == database ]]; then
-    volume="algot-$target-market-data-lake"
-    alias="market-data-db"
+    volume="algot-$target-market-data-unified"
+    alias="market-data-db-unified"
     memory=2g
     cpus=2
 else

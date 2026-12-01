@@ -40,7 +40,7 @@ spec:
           port: 53
 ---
 # The database accepts connections only from the ingestion workloads and the
-# maintenance CronJobs, and only on 8000. Nothing else in the cluster, and
+# maintenance CronJobs, and only on 8001. Nothing else in the cluster, and
 # nothing outside it, can reach it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -50,16 +50,22 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: market-data-db
+      app.kubernetes.io/component: database
   policyTypes: [Ingress]
   ingress:
     - from:
         - podSelector:
             matchLabels:
               algot.io/database-client: "true"
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: algot-core
+          podSelector:
+            matchLabels:
+              app: algot-feature-engineering
       ports:
         - protocol: TCP
-          port: 8000
+          port: 8001
 ---
 # The database has no reason to originate traffic to the internet. Allowing
 # only DNS (above) plus nothing else means a compromised database process
@@ -72,7 +78,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: market-data-db
+      app.kubernetes.io/component: database
   policyTypes: [Egress]
   egress:
     - to:
@@ -105,10 +111,10 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: market-data-db
+              app.kubernetes.io/name: market-data-db-unified
       ports:
         - protocol: TCP
-          port: 8000
+          port: 8001
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

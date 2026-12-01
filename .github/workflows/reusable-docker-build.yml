@@ -17,14 +17,19 @@ jobs:
         env:
           SERVICE: ${{ inputs.service }}
         run: |
-          case "$SERVICE" in database) DIR=Data/Database ;; ingestion) DIR=Data/Data_Ingestion ;; *) exit 1 ;; esac
+          case "$SERVICE" in database) DIR=Data/Database ;; ingestion) DIR=Data/Data_Ingestion ;; features) DIR=Core/Feature_Engineering ;; *) exit 1 ;; esac
           test ! -e "$DIR/Strategies"
-          docker build --pull -t "algot-$SERVICE:${{ github.sha }}" "$DIR"
-          test -n "$(docker image inspect "algot-$SERVICE:${{ github.sha }}" --format '{{.Config.User}}')"
+          IMAGE="algot-$SERVICE:${{ github.sha }}"
+          if [ "$SERVICE" = features ]; then IMAGE="algot-feature-engineering:${{ github.sha }}"; fi
+          docker build --pull -t "$IMAGE" "$DIR"
+          test -n "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')"
       - name: Save exact candidate for security validation
         env:
           SERVICE: ${{ inputs.service }}
-        run: docker save "algot-$SERVICE:${{ github.sha }}" -o "/tmp/$SERVICE-image.tar"
+        run: |
+          IMAGE="algot-$SERVICE:${{ github.sha }}"
+          if [ "$SERVICE" = features ]; then IMAGE="algot-feature-engineering:${{ github.sha }}"; fi
+          docker save "$IMAGE" -o "/tmp/$SERVICE-image.tar"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ inputs.service }}-image

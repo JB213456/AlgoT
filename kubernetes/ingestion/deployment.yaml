@@ -93,7 +93,7 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             - name: MARKET_DATA_DB_URL
-              value: http://market-data-db.algot-data.svc.cluster.local:8000
+              value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
             - name: LIVE_HEARTBEAT_PATH
               value: /tmp/live_ingestion_heartbeat
             - name: LIVE_DB_FLUSH_INTERVAL_SECONDS

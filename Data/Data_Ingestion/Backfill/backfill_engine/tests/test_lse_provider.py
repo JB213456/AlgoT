@@ -3,7 +3,7 @@ import respx
 from httpx import Response
 
 from backfill_engine.providers.base import DatasetUnavailable
-from backfill_engine.providers.lse import LSEProvider
+from backfill_engine.providers.lse import LSEHistoryLimitError, LSEProvider
 
 CSV_BODY = "time,open,high,low,close,volume,trades\n2024-01-01,1,2,0.5,1.5,100,5\n"
 
@@ -37,6 +37,46 @@ async def test_data_unavailable_raises_dataset_unavailable():
             mock.get("/v3/export").mock(return_value=Response(400, json={"code": "data-unavailable"}))
             with pytest.raises(DatasetUnavailable):
                 await provider.fetch_trades("AAPL", "2024-01-01", "2024-01-02").__anext__()
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_history_limit_403_raises_with_earliest_date():
+    provider = LSEProvider("key", rate_limit_per_minute=1000, max_rows_per_day=10**9,
+                            max_bytes_per_week=10**12)
+    try:
+        with respx.mock(base_url="https://download.londonstrategicedge.com") as mock:
+            mock.get("/v3/export").mock(return_value=Response(403, json={
+                "code": "history-limit", "earliest": "2016-12-01", "level": "L1",
+                "message": "Your Global Markets Free plan includes 10 years of L1 history, from 1 Dec 2016.",
+            }))
+            with pytest.raises(LSEHistoryLimitError) as exc_info:
+                await provider.fetch_bars("DUK", "1d", "2012-01-01", "2012-04-01").__anext__()
+            assert exc_info.value.earliest == "2016-12-01"
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_fundamentals_defaults_as_of_when_export_has_no_date_column():
+    """company_profiles is current-state reference data with no as_of column
+    at all, not just a blank value -- every real symbol hit this and crashed
+    downstream in market_db_client._parse_ts on the empty string."""
+    provider = LSEProvider("key", rate_limit_per_minute=1000, max_rows_per_day=10**9,
+                            max_bytes_per_week=10**12)
+    try:
+        with respx.mock(base_url="https://download.londonstrategicedge.com") as mock:
+            mock.get("/v3/reference/export").mock(return_value=Response(
+                200, text="name,sector\nApple Inc,Technology\n", headers={"x-export-rows": "1"},
+            ))
+            pages = []
+            async for page in provider.fetch_fundamentals("AAPL"):
+                pages.append(page)
+            assert len(pages) == 1
+            record = pages[0][0]
+            assert record.as_of
+            assert record.statement_type == "profile"
     finally:
         await provider.close()
 

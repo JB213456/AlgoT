@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 docker network create "$network" >/dev/null
-docker run -d --rm --name "$db_name" --network "$network" --network-alias market-data-db \
+docker run -d --rm --name "$db_name" --network "$network" --network-alias market-data-db-unified \
     --tmpfs /data:rw,uid=10001,gid=10001 --read-only --tmpfs /tmp:rw,nosuid,nodev \
     --cap-drop ALL --security-opt no-new-privileges \
     -e MARKET_DATA_DB_API_KEYS=isolated-ci-key "$db_image" >/dev/null
@@ -29,7 +29,7 @@ done
 [[ "$ready" == true ]] || { echo 'isolated database failed readiness' >&2; exit 1; }
 docker run --rm -i --network "$network" --entrypoint python "$ingestion_image" - <<'PY'
 import httpx
-url = 'http://market-data-db:8000'
+url = 'http://market-data-db-unified:8001'
 headers = {'X-API-Key': 'isolated-ci-key'}
 record = {
     'symbol': 'AAPL', 'asset_class': 'equity', 'timestamp': '2024-01-02T14:30:00+00:00',

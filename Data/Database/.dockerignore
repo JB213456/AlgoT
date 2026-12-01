@@ -8,4 +8,5 @@ data/
 .git/
 tests/
 benchmarks/
-scripts/
+unified-data/
+*.duckdb

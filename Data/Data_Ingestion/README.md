@@ -58,18 +58,18 @@ coverage-tracking SQLite lives at `/data/backfill_coverage/market_data.sqlite3`
 on the `ingestion_data` volume, so repeated runs only fetch what's missing
 and survive container restarts.
 
-## Connecting to market-data-db
+## Connecting to the unified database
 
 Leave `MARKET_DATA_DB_URL` unset in `.env` to run ingestion with no shared-DB
 writes (useful before that service exists, or for standalone testing). Once
 it's up (see `../Database`), to wire this container to it:
 
 ```bash
-# 1. Join the network market-data-db publishes itself on
+# 1. Join the network the unified database publishes itself on
 docker network connect algot-db-net algot-data-ingestion
 
 # 2. Set these in .env, then recreate this container
-MARKET_DATA_DB_URL=http://market-data-db:8000
+MARKET_DATA_DB_URL=http://market-data-db-unified:8001
 MARKET_DATA_DB_API_KEY=<one of that service's MARKET_DATA_DB_API_KEYS>
 
 docker compose up -d --force-recreate
@@ -83,10 +83,7 @@ From then on:
   (`backfill_engine/market_db_client.py`), in addition to this engine's own
   coverage SQLite.
 
-Both clients duplicate the small, pure record-conversion logic already
-defined in `market_data_db/adapters/{live,backfill}_adapter.py` (that
-package is the source of truth for the wire schema) rather than importing
-it, specifically so this image has zero dependency on that package.
+Both clients create the wire records independently, so the ingestion image has no database package dependency.
 
 ## Operational properties
 

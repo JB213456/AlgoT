@@ -21,6 +21,7 @@ jobs:
             Data/Data_Ingestion/ci-requirements.txt
             Data/Database/requirements.txt
             Data/Database/constraints.lock
+            Core/Feature_Engineering/requirements.lock
       - name: Verify service and install dependencies
         env:
           SERVICE: ${{ inputs.service }}
@@ -28,6 +29,7 @@ jobs:
           case "$SERVICE" in
             database) python -m pip install -c Data/Database/constraints.lock -e './Data/Database[server,dev]' httpx ;;
             ingestion) python -m pip install -r Data/Data_Ingestion/ci-requirements.txt && python -m pip install --no-deps -e Data/Data_Ingestion/Live -e Data/Data_Ingestion/Backfill -e Data/Data_Ingestion ;;
+            features) python -m pip install -r Core/Feature_Engineering/requirements.lock && python -m pip install --no-deps -e Core/Feature_Engineering && python -m pip install -e Data/Database 'pytest>=8,<10' ;;
             *) echo 'Unsupported service' >&2; exit 1 ;;
           esac
       - name: Shared lint and syntax checks
@@ -38,6 +40,7 @@ jobs:
           case "$SERVICE" in
             database) DIRS=(Data/Database/market_data_db Data/Database/server Data/Database/tests) ;;
             ingestion) DIRS=(Data/Data_Ingestion/Live/live_ingestion Data/Data_Ingestion/Backfill/backfill_engine Data/Data_Ingestion/ingestion_runtime) ;;
+            features) DIRS=(Core/Feature_Engineering/feature_engineering Core/Feature_Engineering/tests Core/Feature_Engineering/benchmarks) ;;
           esac
           python -m compileall -q "${DIRS[@]}"
           ruff check --select E4,E7,E9,F --ignore E741 "${DIRS[@]}"
@@ -57,4 +60,5 @@ jobs:
           case "$SERVICE" in
             database) python -m pytest -q Data/Database/tests --ignore=Data/Database/tests/integration ;;
             ingestion) python -m pytest -q Data/Data_Ingestion/Live/live_ingestion/tests Data/Data_Ingestion/Backfill/backfill_engine/tests Data/Data_Ingestion/ingestion_runtime/tests ;;
+            features) python -m pytest -q Core/Feature_Engineering/tests ;;
           esac

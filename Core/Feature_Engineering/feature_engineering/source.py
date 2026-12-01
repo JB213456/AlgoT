@@ -1,0 +1,43 @@
+"""Only market-data-db is accessed; no provider credentials or SDKs."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Protocol
+import httpx
+import pandas as pd
+
+
+class Reader(Protocol):
+    def read(self, dataset: str, *, symbols: list[str], start: datetime | None,
+             end: datetime, as_of: datetime) -> pd.DataFrame: ...
+
+
+class MarketDataClient:
+    def __init__(self, url: str, api_key: str, timeout: float = 30.0, max_rows: int = 250000):
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("market_data_url must be HTTP(S)")
+        self.client = httpx.Client(base_url=url.rstrip("/"), timeout=timeout,
+                                   headers={"X-API-Key": api_key})
+        self.max_rows = max_rows
+
+    def read(self, dataset: str, *, symbols: list[str], start: datetime | None,
+             end: datetime, as_of: datetime) -> pd.DataFrame:
+        if dataset not in {"bars", "reference", "quotes", "options_quotes", "options_greeks",
+                           "financial_statements", "fundamentals", "earnings", "corporate_actions"}:
+            raise ValueError("unsupported dataset")
+        body = {"symbols": symbols, "start": start.isoformat() if start else None,
+                "end": end.isoformat(), "as_of": as_of.isoformat(), "dedup": "canonical",
+                "limit": self.max_rows + 1}
+        response = self.client.post(f"/v1/datasets/{dataset}/point-in-time", json=body)
+        response.raise_for_status()
+        rows = response.json()["rows"]
+        if len(rows) > self.max_rows:
+            raise ValueError("market data response exceeds row limit")
+        frame = pd.DataFrame.from_records(rows)
+        for col in ("timestamp", "ingested_at"):
+            if col in frame:
+                frame[col] = pd.to_datetime(frame[col], utc=True)
+        return frame
+
+    def close(self) -> None:
+        self.client.close()

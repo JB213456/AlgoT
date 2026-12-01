@@ -132,7 +132,7 @@ jobs:
           SERVICE: ${{ inputs.service }}
         run: |
           case "$SERVICE" in
-            database)  WORKLOAD=statefulset/market-data-db; CONTAINER=market-data-db ;;
+            database)  WORKLOAD=statefulset/market-data-db-unified; CONTAINER=unified-db ;;
             ingestion) WORKLOAD=deployment/data-ingestion;  CONTAINER=live-ingestion ;;
             *) echo "::error::unknown service $SERVICE"; exit 1 ;;
           esac
@@ -163,7 +163,7 @@ jobs:
           if [[ "$SERVICE" == "database" ]]; then
             OTHER=deployment/data-ingestion; OC=live-ingestion
           else
-            OTHER=statefulset/market-data-db; OC=market-data-db
+            OTHER=statefulset/market-data-db-unified; OC=unified-db
           fi
           echo "other=$OTHER" >> "$GITHUB_OUTPUT"
           if kubectl -n algot-data get "$OTHER" >/dev/null 2>&1; then
@@ -245,7 +245,7 @@ jobs:
             echo "$OTHER was not deployed before this rollback; nothing to compare"
             exit 0
           fi
-          if [[ "$OTHER" == deployment/* ]]; then OC=live-ingestion; else OC=market-data-db; fi
+          if [[ "$OTHER" == deployment/* ]]; then OC=live-ingestion; else OC=unified-db; fi
           IMG="$(kubectl -n algot-data get "$OTHER" -o jsonpath="{.spec.template.spec.containers[?(@.name=='$OC')].image}")"
           GEN="$(kubectl -n algot-data get "$OTHER" -o jsonpath='{.metadata.generation}')"
           failed=0

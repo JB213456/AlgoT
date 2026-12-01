@@ -25,8 +25,8 @@ set -uo pipefail
 MODE="${1:-}"
 STATE_FILE="${2:-}"
 NS="${NS:-algot-data}"
-PVC="${PVC:-market-data-storage}"
-POD="${POD:-market-data-db-0}"
+PVC="${PVC:-market-data-db-data}"
+POD="${POD:-market-data-db-unified-0}"
 
 case "$MODE" in
   snapshot | compare) ;;
@@ -75,13 +75,17 @@ read_state() {
   # count must not be mistaken for zero rows. "unknown" is recorded instead,
   # and the comparison skips a table it could not read on either side.
   local counts
-  counts="$(kubectl -n "$NS" exec "$POD" -c market-data-db -- python3 -c '
-import os, duckdb
-path = os.environ.get("MARKET_DB_PATH", "/data/market_data.duckdb")
-con = duckdb.connect(path, read_only=True)
+  counts="$(kubectl -n "$NS" exec "$POD" -c unified-db -- python3 -c '
+import json, os, urllib.request
+key = os.environ["MARKET_DATA_DB_API_KEYS"].split(",")[0]
 for table in ("trades", "quotes", "bars"):
     try:
-        print(f"{table}={con.execute(f\"SELECT COUNT(*) FROM {table}\").fetchone()[0]}")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:8001/v1/datasets/{table}/row-count?dedup=none",
+            headers={"X-API-Key": key})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            count = json.load(response)["row_count"]
+            print(f"{table}={count}")
     except Exception:
         print(f"{table}=unknown")
 ' 2>/dev/null)"

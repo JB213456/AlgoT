@@ -14,8 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 
 NS=algot-data
-DB_HOST=market-data-db.algot-data.svc.cluster.local
-DB_PORT=8000
+DB_HOST=market-data-db-unified.algot-data.svc.cluster.local
+DB_PORT=8001
 PASS=0
 FAIL=0
 TOOLBOX="${TOOLBOX_IMAGE:-$(python3 -c "
@@ -135,18 +135,18 @@ echo
 echo "Checks:"
 
 # 1. A labelled client is permitted to reach the database.
-record "labelled client -> database:8000" reachable \
+record "labelled client -> database:8001" reachable \
   "$(probe policy-probe-allowed "$NS" "algot.io/database-client" "true" "$DB_HOST" "$DB_PORT")"
 
 # 2. An unlabelled pod in the same namespace must NOT reach the database.
 #    This is the core assertion: default-deny plus the database-ingress
 #    podSelector. If the engine is missing, this returns "reachable".
-record "unlabelled same-namespace pod -> database:8000" blocked \
+record "unlabelled same-namespace pod -> database:8001" blocked \
   "$(probe policy-probe-denied "$NS" "role" "unauthorised" "$DB_HOST" "$DB_PORT")"
 
 # 3. The database must not be able to reach the public internet.
 echo -n "  ....  database -> api.alpaca.markets:443 "
-DB_POD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=market-data-db -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+DB_POD=$(kubectl -n "$NS" get pod -l app.kubernetes.io/name=market-data-db-unified -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
 if [[ -n "$DB_POD" ]]; then
   EGRESS=$(kubectl -n "$NS" exec "$DB_POD" -- python3 -c "
 import socket

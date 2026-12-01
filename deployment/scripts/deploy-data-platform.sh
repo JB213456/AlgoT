@@ -174,21 +174,12 @@ apply "$K8S_DIR/database/maintenance-scripts.yaml"
 if [[ "$COMPONENT" == "both" || "$COMPONENT" == "database" ]]; then
   echo
   echo "==> 7/8 Database"
-  apply "$K8S_DIR/database/service.yaml"
-  apply "$K8S_DIR/database/statefulset.yaml"
+  # The unified pod's init container checks the migration marker and file.
+  apply "$K8S_DIR/database/unified-service.yaml"
+  apply "$K8S_DIR/database/unified-statefulset.yaml"
+  kubectl -n "$NS" rollout status statefulset/market-data-db-unified --timeout=600s
 
-  echo "    waiting for the database to bind its volume and pass readiness..."
-  if ! kubectl -n "$NS" rollout status statefulset/market-data-db --timeout=600s; then
-    echo >&2
-    echo "Database did not become ready. Diagnostics:" >&2
-    kubectl -n "$NS" describe pod -l app.kubernetes.io/name=market-data-db | tail -40 >&2
-    kubectl -n "$NS" logs -l app.kubernetes.io/name=market-data-db --tail=50 >&2 || true
-    kubectl -n "$NS" get pvc,pv >&2
-    exit 1
-  fi
-
-  apply "$K8S_DIR/database/backup-cronjob.yaml"
-  apply "$K8S_DIR/database/compaction-cronjob.yaml"
+  apply "$K8S_DIR/database/unified-backup-cronjob.yaml"
   # Storage utilisation and reachability reporting. Part of the database
   # component because it mounts the database's volume to read its usage.
   apply "$K8S_DIR/database/monitoring-cronjob.yaml"
@@ -199,11 +190,11 @@ if [[ "$COMPONENT" == "both" || "$COMPONENT" == "ingestion" ]]; then
   echo "==> 8/8 Ingestion"
   # Ingestion is useless without a reachable database, so refuse to start it
   # into a broken dependency rather than crash-looping.
-  if ! kubectl -n "$NS" get statefulset market-data-db >/dev/null 2>&1; then
-    echo "FATAL: the database is not deployed; deploy it before ingestion." >&2
+  if ! kubectl -n "$NS" get statefulset market-data-db-unified >/dev/null 2>&1; then
+    echo "FATAL: the unified database is not deployed; deploy it before ingestion." >&2
     exit 1
   fi
-  kubectl -n "$NS" rollout status statefulset/market-data-db --timeout=300s
+  kubectl -n "$NS" rollout status statefulset/market-data-db-unified --timeout=300s
 
   apply "$K8S_DIR/ingestion/deployment.yaml"
 

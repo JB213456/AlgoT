@@ -1,94 +1,26 @@
-"""SQLite-backed storage for backfilled historical market data.
+"""SQLite-backed checkpoint store for the historical backfill.
 
-Schema is provider/feed aware: the same symbol+timestamp from two different
-providers (or two feeds of one provider) are stored as distinct rows, never
-collapsed. A `coverage` table tracks, per (provider, feed, dataset, symbol,
-resolution), the contiguous [min_ts, max_ts] window already downloaded, so
-repeated runs only fetch what's missing.
+This holds ONLY checkpoint/progress state (what date ranges have already
+been fetched), never the observations themselves -- those are written
+exclusively to the shared `market_data_db` service (see market_db_client.py),
+which is this platform's single source of record. Earlier versions of this
+module also kept a full second copy of every backfilled row locally, which
+made this file grow unboundedly for no benefit (the remote database already
+has it, and nothing read the local copy back except this file's own
+checkpoint tables); that raw storage and its upsert_* functions were removed.
+
+A `coverage` table tracks, per (provider, feed, dataset, symbol, resolution),
+the contiguous [min_ts, max_ts] window already downloaded; `coverage_ranges`
+keeps the actual set of fetched sub-ranges so a gap in the middle of an
+otherwise-successful run stays visible to gap detection.
 """
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
 from pathlib import Path
-from typing import Iterable, Optional, Sequence
-
-from .models import Bar, CorporateAction, FundamentalRecord, OptionBar, OptionContract, Quote, Trade
+from typing import Optional
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS bars (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    resolution TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    open REAL, high REAL, low REAL, close REAL, volume REAL,
-    trade_count INTEGER, vwap REAL, adjustment TEXT,
-    PRIMARY KEY (provider, feed, symbol, resolution, timestamp, adjustment)
-);
-
-CREATE TABLE IF NOT EXISTS trades (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    price REAL, size REAL, trade_id TEXT, exchange TEXT, conditions TEXT,
-    PRIMARY KEY (provider, feed, symbol, timestamp, trade_id, price, size)
-);
-
-CREATE TABLE IF NOT EXISTS quotes (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    bid_price REAL, bid_size REAL, ask_price REAL, ask_size REAL,
-    bid_exchange TEXT, ask_exchange TEXT,
-    PRIMARY KEY (provider, feed, symbol, timestamp, bid_price, ask_price)
-);
-
-CREATE TABLE IF NOT EXISTS option_chain (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    underlying TEXT NOT NULL,
-    contract_symbol TEXT NOT NULL,
-    expiry TEXT, strike REAL, option_type TEXT, as_of TEXT NOT NULL,
-    bid REAL, ask REAL, last REAL, open_interest REAL, volume REAL,
-    implied_volatility REAL, delta REAL, gamma REAL, theta REAL, vega REAL, rho REAL,
-    PRIMARY KEY (provider, feed, contract_symbol, as_of)
-);
-
-CREATE TABLE IF NOT EXISTS option_bars (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    contract_symbol TEXT NOT NULL,
-    resolution TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    open REAL, high REAL, low REAL, close REAL, volume REAL,
-    PRIMARY KEY (provider, feed, contract_symbol, resolution, timestamp)
-);
-
-CREATE TABLE IF NOT EXISTS fundamentals (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    as_of TEXT NOT NULL,
-    statement_type TEXT NOT NULL,
-    period TEXT NOT NULL,
-    fields_json TEXT,
-    PRIMARY KEY (provider, feed, symbol, statement_type, period, as_of)
-);
-
-CREATE TABLE IF NOT EXISTS corporate_actions (
-    provider TEXT NOT NULL,
-    feed TEXT NOT NULL,
-    symbol TEXT NOT NULL,
-    action_type TEXT NOT NULL,
-    ex_date TEXT NOT NULL,
-    declared_date TEXT, record_date TEXT, pay_date TEXT,
-    ratio REAL, cash_amount REAL,
-    PRIMARY KEY (provider, feed, symbol, action_type, ex_date)
-);
-
 CREATE TABLE IF NOT EXISTS coverage (
     provider TEXT NOT NULL,
     feed TEXT NOT NULL,
@@ -101,6 +33,20 @@ CREATE TABLE IF NOT EXISTS coverage (
     last_run_at TEXT,
     PRIMARY KEY (provider, feed, dataset, symbol, resolution)
 );
+
+CREATE TABLE IF NOT EXISTS coverage_ranges (
+    provider TEXT NOT NULL,
+    feed TEXT NOT NULL,
+    dataset TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    resolution TEXT NOT NULL,
+    start_ts TEXT NOT NULL,
+    end_ts TEXT NOT NULL,
+    PRIMARY KEY (provider, feed, dataset, symbol, resolution, start_ts, end_ts)
+);
+
+CREATE INDEX IF NOT EXISTS coverage_ranges_key
+    ON coverage_ranges (provider, feed, dataset, symbol, resolution);
 
 CREATE TABLE IF NOT EXISTS backfill_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,81 +72,6 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     conn.commit()
     return conn
-
-
-def _upsert_many(conn: sqlite3.Connection, table: str, columns: Sequence[str], rows: Iterable[tuple]) -> int:
-    rows = list(rows)
-    if not rows:
-        return 0
-    placeholders = ",".join("?" for _ in columns)
-    col_list = ",".join(columns)
-    sql = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})"
-    with closing(conn.cursor()) as cur:
-        cur.executemany(sql, rows)
-    conn.commit()
-    return len(rows)
-
-
-_BAR_COLS = ["provider", "feed", "symbol", "resolution", "timestamp", "open", "high", "low", "close",
-             "volume", "trade_count", "vwap", "adjustment"]
-
-
-def upsert_bars(conn: sqlite3.Connection, bars: Iterable[Bar]) -> int:
-    rows = [tuple(getattr(b, c) for c in _BAR_COLS) for b in bars]
-    return _upsert_many(conn, "bars", _BAR_COLS, rows)
-
-
-_TRADE_COLS = ["provider", "feed", "symbol", "timestamp", "price", "size", "trade_id", "exchange", "conditions"]
-
-
-def upsert_trades(conn: sqlite3.Connection, trades: Iterable[Trade]) -> int:
-    rows = [tuple(getattr(t, c) for c in _TRADE_COLS) for t in trades]
-    return _upsert_many(conn, "trades", _TRADE_COLS, rows)
-
-
-_QUOTE_COLS = ["provider", "feed", "symbol", "timestamp", "bid_price", "bid_size", "ask_price", "ask_size",
-               "bid_exchange", "ask_exchange"]
-
-
-def upsert_quotes(conn: sqlite3.Connection, quotes: Iterable[Quote]) -> int:
-    rows = [tuple(getattr(q, c) for c in _QUOTE_COLS) for q in quotes]
-    return _upsert_many(conn, "quotes", _QUOTE_COLS, rows)
-
-
-_OPTION_CHAIN_COLS = ["provider", "feed", "underlying", "contract_symbol", "expiry", "strike", "option_type",
-                       "as_of", "bid", "ask", "last", "open_interest", "volume", "implied_volatility",
-                       "delta", "gamma", "theta", "vega", "rho"]
-
-
-def upsert_option_chain(conn: sqlite3.Connection, contracts: Iterable[OptionContract]) -> int:
-    rows = [tuple(getattr(c, col) for col in _OPTION_CHAIN_COLS) for c in contracts]
-    return _upsert_many(conn, "option_chain", _OPTION_CHAIN_COLS, rows)
-
-
-_OPTION_BAR_COLS = ["provider", "feed", "contract_symbol", "resolution", "timestamp", "open", "high", "low",
-                     "close", "volume"]
-
-
-def upsert_option_bars(conn: sqlite3.Connection, bars: Iterable[OptionBar]) -> int:
-    rows = [tuple(getattr(b, c) for c in _OPTION_BAR_COLS) for b in bars]
-    return _upsert_many(conn, "option_bars", _OPTION_BAR_COLS, rows)
-
-
-_FUNDAMENTALS_COLS = ["provider", "feed", "symbol", "as_of", "statement_type", "period", "fields_json"]
-
-
-def upsert_fundamentals(conn: sqlite3.Connection, records: Iterable[FundamentalRecord]) -> int:
-    rows = [tuple(getattr(r, c) for c in _FUNDAMENTALS_COLS) for r in records]
-    return _upsert_many(conn, "fundamentals", _FUNDAMENTALS_COLS, rows)
-
-
-_CORP_ACTION_COLS = ["provider", "feed", "symbol", "action_type", "ex_date", "declared_date", "record_date",
-                      "pay_date", "ratio", "cash_amount"]
-
-
-def upsert_corporate_actions(conn: sqlite3.Connection, actions: Iterable[CorporateAction]) -> int:
-    rows = [tuple(getattr(a, c) for c in _CORP_ACTION_COLS) for a in actions]
-    return _upsert_many(conn, "corporate_actions", _CORP_ACTION_COLS, rows)
 
 
 def get_coverage(conn: sqlite3.Connection, provider: str, feed: str, dataset: str, symbol: str,
@@ -233,6 +104,59 @@ def update_coverage(conn: sqlite3.Connection, provider: str, feed: str, dataset:
         (provider, feed, dataset, symbol, resolution, min_ts, max_ts, rows_fetched, run_at),
     )
     conn.commit()
+
+
+def get_covered_ranges(conn: sqlite3.Connection, provider: str, feed: str, dataset: str, symbol: str,
+                        resolution: str) -> list[tuple[str, str]]:
+    cur = conn.execute(
+        "SELECT start_ts, end_ts FROM coverage_ranges "
+        "WHERE provider=? AND feed=? AND dataset=? AND symbol=? AND resolution=?",
+        (provider, feed, dataset, symbol, resolution),
+    )
+    return [(row[0], row[1]) for row in cur.fetchall()]
+
+
+def _coalesce_ranges(ranges: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Merge overlapping/touching ranges. Lexicographic comparison on ISO-ish
+    timestamp strings matches chronological order, same assumption the rest
+    of this module already relies on (e.g. update_coverage's min()/max())."""
+    ordered = sorted(ranges)
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end:
+            if end > last_end:
+                merged[-1] = (last_start, end)
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def record_covered_range(conn: sqlite3.Connection, provider: str, feed: str, dataset: str, symbol: str,
+                          resolution: str, start_ts: str, end_ts: str, rows_fetched: int, run_at: str) -> None:
+    """Record one successfully-fetched [start_ts, end_ts] window as covered.
+
+    Unlike update_coverage's single envelope, this keeps the actual set of
+    covered sub-ranges, so a gap left by one failed chunk in the middle of an
+    otherwise-successful run is still visible to future gap detection instead
+    of being silently swallowed into a wider "fully covered" envelope. Call
+    this once per chunk/segment that completed without error, even when it
+    fetched zero rows (an empty range is still a confirmed, re-fetch-free
+    range) -- the caller decides what counts as "completed".
+    """
+    existing = get_covered_ranges(conn, provider, feed, dataset, symbol, resolution)
+    merged = _coalesce_ranges(existing + [(start_ts, end_ts)])
+    conn.execute(
+        "DELETE FROM coverage_ranges WHERE provider=? AND feed=? AND dataset=? AND symbol=? AND resolution=?",
+        (provider, feed, dataset, symbol, resolution),
+    )
+    conn.executemany(
+        "INSERT INTO coverage_ranges (provider, feed, dataset, symbol, resolution, start_ts, end_ts) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [(provider, feed, dataset, symbol, resolution, s, e) for s, e in merged],
+    )
+    update_coverage(conn, provider, feed, dataset, symbol, resolution, merged[0][0], merged[-1][1],
+                     rows_fetched, run_at)
 
 
 def coverage_report(conn: sqlite3.Connection, symbol: Optional[str] = None) -> list[dict]:

@@ -24,6 +24,12 @@ class Settings:
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
     lse_api_key: str = ""
+    # No key needed (free, public API) -- opt-in flag only, so existing
+    # deployments don't start hitting a new external service unannounced.
+    sec_edgar_enabled: bool = False
+    sec_edgar_user_agent: str = ""
+    sec_edgar_cache_dir: str = ""
+    sec_edgar_ticker_cache_ttl_seconds: float = 24 * 60 * 60.0
 
     db_path: str = DEFAULT_DB_PATH
 
@@ -55,6 +61,12 @@ class Settings:
             alpaca_api_key=os.getenv("ALPACA_API_KEY", "").strip(),
             alpaca_secret_key=os.getenv("ALPACA_SECRET_KEY", "").strip(),
             lse_api_key=os.getenv("LSE_API_KEY", "").strip(),
+            sec_edgar_enabled=os.getenv("SEC_EDGAR_ENABLED", "").strip().lower() in ("1", "true", "yes"),
+            sec_edgar_user_agent=os.getenv("SEC_EDGAR_USER_AGENT", "").strip(),
+            sec_edgar_cache_dir=os.getenv("SEC_EDGAR_CACHE_DIR", "").strip(),
+            sec_edgar_ticker_cache_ttl_seconds=float(
+                os.getenv("SEC_EDGAR_TICKER_CACHE_TTL_SECONDS", str(24 * 60 * 60.0))
+            ),
             db_path=(os.getenv("BACKFILL_DB_PATH") or DEFAULT_DB_PATH).strip(),
             alpaca_rate_limit_per_minute=int(os.getenv("ALPACA_REST_RATE_LIMIT_PER_MINUTE", "200")),
             lse_rate_limit_per_minute=int(os.getenv("LSE_RATE_LIMIT_PER_MINUTE", "60")),

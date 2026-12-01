@@ -227,6 +227,13 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             pa.field("name", pa.string(), nullable=True),
             pa.field("currency", pa.string(), nullable=True),
             pa.field("active", pa.bool_(), nullable=True),
+            # Which backfill group fetches this symbol's historical data:
+            # standard (Alpaca+LSE OHLCV+fundamentals), lse_spot (LSE-only
+            # OHLCV: spot FX/commodities/VIX), lse_yield (LSE-only macro
+            # percent series: Treasury yields). Backfill group scripts read
+            # this column to find their assigned symbols instead of
+            # hardcoding a symbol list; see deployment/scripts/backfill_groups/.
+            pa.field("backfill_group", pa.string(), nullable=True),
             pa.field("timestamp", UTC_TS, nullable=False),  # as-of, midnight UTC
         ]),
         primary_key=("symbol", "provider"),

@@ -10,7 +10,7 @@ Schema validation proves a manifest is well formed. These checks prove it is
   - every container declares CPU and memory requests and limits
   - the database's PersistentVolume retains its data
   - no workload runs as root or escalates privileges
-  - every namespaced object targets algot-data and nothing else
+  - data manifests target algot-data; feature manifests target algot-core
 
 Usage:  validate-k8s-manifests.py <dir> [<dir> ...]
 Exit:   0 clean, 1 violations found, 2 could not read manifests
@@ -32,10 +32,11 @@ PLACEHOLDER_PREFIX = "__"
 
 WORKLOAD_KINDS = {"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod", "ReplicaSet"}
 
-# The only namespace this repository may deploy workloads into. An object
+# The namespace each repository area may deploy workloads into. An object
 # that omits `metadata.namespace` lands in whatever namespace kubectl's
 # current context points at, so silence is a violation too, not a default.
 TARGET_NAMESPACE = "algot-data"
+FEATURE_NAMESPACE = "algot-core"
 
 # Kinds that have no namespace by definition. Anything not listed here is
 # treated as namespaced and must name the target namespace explicitly.
@@ -96,16 +97,17 @@ def check_document(doc: dict, path: str, problems: list[Problem]) -> None:
     name = doc.get("metadata", {}).get("name", "?")
     obj = f"{kind}/{name}"
 
-    # --- scope: only the algot-data namespace may be deployed into ---
+    # --- scope: each manifest area is confined to its designated namespace ---
     namespace = (doc.get("metadata") or {}).get("namespace")
+    allowed_namespace = FEATURE_NAMESPACE if "/features/" in path else TARGET_NAMESPACE
     if kind == "Namespace":
-        if name != TARGET_NAMESPACE:
-            problems.append(Problem(path, obj, f"this repository may only create the {TARGET_NAMESPACE} namespace, not {name!r}."))
+        if name != allowed_namespace:
+            problems.append(Problem(path, obj, f"this path may only create the {allowed_namespace} namespace, not {name!r}."))
     elif kind not in CLUSTER_SCOPED_KINDS:
         if namespace is None:
-            problems.append(Problem(path, obj, f"no metadata.namespace, so this object would land in whichever namespace the caller's context selects. Set namespace: {TARGET_NAMESPACE}."))
-        elif namespace != TARGET_NAMESPACE:
-            problems.append(Problem(path, obj, f"targets namespace {namespace!r}; only {TARGET_NAMESPACE} may be deployed into."))
+            problems.append(Problem(path, obj, f"no metadata.namespace, so this object would land in whichever namespace the caller's context selects. Set namespace: {allowed_namespace}."))
+        elif namespace != allowed_namespace:
+            problems.append(Problem(path, obj, f"targets namespace {namespace!r}; only {allowed_namespace} may be deployed into from this path."))
     elif namespace is not None:
         problems.append(Problem(path, obj, f"{kind} is cluster-scoped but declares metadata.namespace={namespace!r}, which is misleading and ignored by the API server."))
 

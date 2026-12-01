@@ -1,0 +1,72 @@
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+import respx
+from httpx import Response
+
+from backfill_engine.config import Settings
+from backfill_engine.engine import BackfillEngine
+from backfill_engine.market_db_client import MarketDBClient
+
+
+@pytest.fixture
+def engine():
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = Settings(db_path=str(Path(tmp) / "test.sqlite3"))
+        eng = BackfillEngine(settings)
+        eng.market_db_client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+        try:
+            yield eng
+        finally:
+            eng.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_enter_cooldown_persists_to_market_db_and_caches_locally(engine):
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        route = mock.post("/v1/providers/lse/cooldown").mock(return_value=Response(200, json={}))
+        await engine._enter_cooldown("lse", retry_after_seconds=3600, reason="daily quota exhausted")
+        assert route.called
+        # Cached in-process, so a second check this run doesn't round-trip.
+        assert await engine._is_cooling_down("lse") is True
+    assert "lse" in engine._cooldowns
+
+
+@pytest.mark.asyncio
+async def test_is_cooling_down_checks_remote_when_not_cached(engine):
+    until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        mock.get("/v1/providers/lse/cooldown").mock(
+            return_value=Response(200, json={"cooldown": {"provider": "lse", "cooldown_until": until,
+                                                            "reason": "daily quota exhausted"}}))
+        assert await engine._is_cooling_down("lse") is True
+
+
+@pytest.mark.asyncio
+async def test_is_cooling_down_false_once_expired(engine):
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        mock.get("/v1/providers/lse/cooldown").mock(
+            return_value=Response(200, json={"cooldown": None}))
+        assert await engine._is_cooling_down("lse") is False
+
+    # Also false when a previously-cached cooldown has since expired.
+    engine._cooldowns["lse"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        mock.get("/v1/providers/lse/cooldown").mock(return_value=Response(200, json={"cooldown": None}))
+        assert await engine._is_cooling_down("lse") is False
+    assert "lse" not in engine._cooldowns
+
+
+@pytest.mark.asyncio
+async def test_run_skips_providers_that_are_cooling_down(engine):
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    engine.providers["lse"] = object()  # present but should never be touched
+    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+        mock.get("/v1/providers/lse/cooldown").mock(
+            return_value=Response(200, json={"cooldown": {"provider": "lse", "cooldown_until": future,
+                                                            "reason": "daily quota exhausted"}}))
+        stats = await engine.run("AAPL", providers=["lse"], datasets=["bars"], start="2024-01-01",
+                                 end="2024-01-02")
+    assert stats == []

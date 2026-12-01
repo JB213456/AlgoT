@@ -1,4 +1,4 @@
-from backfill_engine.symbol_mapping import classify, to_alpaca_symbol, to_lse_symbol
+from backfill_engine.symbol_mapping import classify, lse_market, to_alpaca_symbol, to_lse_symbol
 
 
 def test_classify_equity():
@@ -32,3 +32,15 @@ def test_lse_symbol_crypto_usd_maps_to_usdt():
 
 def test_lse_symbol_crypto_non_usd_quote_untouched():
     assert to_lse_symbol("ETH/BTC") == "ETHBTC"
+
+
+def test_lse_non_equity_markets_use_catalogue_spelling():
+    expected = {
+        "EUR/USD": ("forex", "EUR_USD"),
+        "USD/JPY": ("forex", "USD_JPY"),
+        "XAU/USD": ("commodities", "XAU/USD"),
+        "VIX": ("indices", "VIX"),
+    }
+    for symbol, (market, provider_symbol) in expected.items():
+        assert lse_market(symbol) == market
+        assert to_lse_symbol(symbol) == provider_symbol

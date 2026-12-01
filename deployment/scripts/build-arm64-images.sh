@@ -189,14 +189,16 @@ printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "${OCIR_NS}/${USER_NAME}" --p
 if [[ "$BUILD_MODE" == cluster ]]; then
   echo "==> Preparing builder namespace $BUILD_NS"
   kubectl create namespace "$BUILD_NS" --dry-run=client -o yaml | kubectl apply -f -
-  kubectl label namespace "$BUILD_NS" pod-security.kubernetes.io/enforce=baseline --overwrite
+  # rootless buildkit's pod needs an unconfined seccomp/AppArmor profile,
+  # which "baseline" rejects outright (the pod never gets created).
+  kubectl label namespace "$BUILD_NS" pod-security.kubernetes.io/enforce=privileged --overwrite
   echo "==> Creating the in-cluster arm64 builder"
   docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
   docker buildx create \
     --name "$BUILDER" \
     --driver kubernetes \
     --platform "$PLATFORM" \
-    --driver-opt "namespace=$BUILD_NS,replicas=1,rootless=true,requests.cpu=500m,requests.memory=1Gi,limits.cpu=1500m,limits.memory=4Gi" \
+    --driver-opt "namespace=$BUILD_NS,replicas=1,rootless=true,requests.cpu=500m,requests.memory=1Gi,limits.cpu=1500m,limits.memory=4Gi,image=docker.io/moby/buildkit:buildx-stable-1-rootless" \
     --bootstrap
 elif [[ "$BUILD_MODE" != local ]]; then
   echo "FATAL: BUILD_MODE must be local or cluster" >&2

@@ -34,6 +34,7 @@ jobs:
           case "$SERVICE" in
             database) semgrep scan --config p/python --error Data/Database/market_data_db Data/Database/server && pip-audit -r Data/Database/requirements.txt ;;
             ingestion) semgrep scan --config p/python --error Data/Data_Ingestion/Live/live_ingestion Data/Data_Ingestion/Backfill/backfill_engine Data/Data_Ingestion/ingestion_runtime && python Data/Data_Ingestion/ci/policy.py && pip-audit -r Data/Data_Ingestion/ci-requirements.txt ;;
+            features) semgrep scan --config p/python --error Core/Feature_Engineering/feature_engineering && pip-audit -r Core/Feature_Engineering/requirements.lock ;;
             *) exit 1 ;;
           esac
       # exceptions.json is the only chokepoint for suppressing a finding in
@@ -51,9 +52,9 @@ jobs:
       - name: Validate service Dockerfile
         uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
         with:
-          dockerfile: ${{ inputs.service == 'database' && 'Data/Database/Dockerfile' || 'Data/Data_Ingestion/Dockerfile' }}
+          dockerfile: ${{ inputs.service == 'database' && 'Data/Database/Dockerfile' || inputs.service == 'features' && 'Core/Feature_Engineering/Dockerfile' || 'Data/Data_Ingestion/Dockerfile' }}
       - name: Scan Docker configuration
         uses: bridgecrewio/checkov-action@471d019012b72cd1e7bb2ee602961347c9ccf560 # v12.3053.0
         with:
-          directory: ${{ inputs.service == 'database' && 'Data/Database' || 'Data/Data_Ingestion' }}
+          directory: ${{ inputs.service == 'database' && 'Data/Database' || inputs.service == 'features' && 'Core/Feature_Engineering' || 'Data/Data_Ingestion' }}
           framework: dockerfile

@@ -14,6 +14,11 @@ dependencies = [
 
 [project.scripts]
 market-backfill = "backfill_engine.cli:main"
+market-backfill-full = "backfill_engine.groups.full:main"
+market-backfill-standard = "backfill_engine.groups.standard:main"
+market-backfill-lse-spot = "backfill_engine.groups.lse_spot:main"
+market-backfill-lse-yield = "backfill_engine.groups.lse_yield:main"
+market-backfill-seed-registry = "backfill_engine.groups.seed_registry:main"
 
 [tool.setuptools]
-packages = ["backfill_engine", "backfill_engine.providers"]
+packages = ["backfill_engine", "backfill_engine.providers", "backfill_engine.groups"]

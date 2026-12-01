@@ -1,10 +1,8 @@
 """Optional HTTP sink: buffers live_ingestion MarketDataEvents and batch-POSTs
 them to the market-data-db service's REST API.
 
-Mirrors market_data_db/adapters/live_adapter.py's record shapes (that
-module, in the separately-deployed Database component, is the source of
-truth for the wire schema) without importing market_data_db, so this image
-has zero dependency on that package or its heavier transitive dependencies.
+Creates records in the unified database API's wire format without importing
+market_data_db, so this image has zero dependency on the database package.
 
 No changes to live_ingestion are required: this subscribes to the engine's
 existing `subscribe()` callback API, exactly like the Database team's own

@@ -16,7 +16,7 @@ warn() { printf '  WARN  %s\n' "$1"; WARN=$((WARN+1)); }
 
 section() { printf '\n== %s ==\n' "$1"; }
 
-db_pod() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=market-data-db -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
+db_pod() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=market-data-db-unified -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
 ing_pod() { kubectl -n "$NS" get pod -l app.kubernetes.io/name=data-ingestion -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
 
 echo "AlgoT data platform verification -- $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -83,7 +83,7 @@ else
 
   HEALTH=$(kubectl -n "$NS" exec "$DB" -- python3 -c "
 import urllib.request, json
-print(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=10).read().decode())
+print(urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=10).read().decode())
 " 2>/dev/null)
   if echo "$HEALTH" | grep -q '"status": *"ok"'; then
     ok "database /health reports ok"
@@ -120,7 +120,7 @@ else
   CONN=$(kubectl -n "$NS" exec "$ING" -c live-ingestion -- python3 -c "
 import urllib.request
 try:
-    r = urllib.request.urlopen('http://market-data-db.algot-data.svc.cluster.local:8000/health', timeout=10)
+    r = urllib.request.urlopen('http://market-data-db-unified.algot-data.svc.cluster.local:8001/health', timeout=10)
     print('ok' if r.status == 200 else 'status %s' % r.status)
 except Exception as e:
     print('error: %s' % e)
@@ -131,7 +131,7 @@ fi
 section "Scheduled maintenance"
 # algot-strategies, algot-core and algot-monitoring each add their own
 # CronJobs to this check as they are deployed.
-for cj in market-data-db-backup market-data-db-compaction algot-data-monitor; do
+for cj in market-data-db-unified-backup algot-data-monitor; do
   if kubectl -n "$NS" get cronjob "$cj" >/dev/null 2>&1; then
     SCHED=$(kubectl -n "$NS" get cronjob "$cj" -o jsonpath='{.spec.schedule}')
     ok "cronjob/$cj present ($SCHED)"

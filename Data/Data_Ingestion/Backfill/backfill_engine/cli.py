@@ -14,6 +14,9 @@ from .config import Settings
 from .engine import EARLIEST_DEFAULT_START, BackfillEngine
 
 ALL_PROVIDERS = ["alpaca", "lse"]
+# sec_edgar is fundamentals-only and opt-in (SEC_EDGAR_ENABLED), so it's
+# selectable by name but deliberately excluded from "all"'s expansion.
+KNOWN_PROVIDERS = ALL_PROVIDERS + ["sec_edgar"]
 ALL_DATASETS = ["bars", "option_chain", "option_bars", "fundamentals", "corporate_actions"]
 
 
@@ -38,9 +41,9 @@ def _resolve_providers(arg: str) -> list[str]:
     if arg == "all":
         return ALL_PROVIDERS
     requested = [p.strip() for p in arg.split(",") if p.strip()]
-    unknown = set(requested) - set(ALL_PROVIDERS)
+    unknown = set(requested) - set(KNOWN_PROVIDERS)
     if unknown:
-        raise SystemExit(f"unknown provider(s): {unknown}, expected subset of {ALL_PROVIDERS}")
+        raise SystemExit(f"unknown provider(s): {unknown}, expected subset of {KNOWN_PROVIDERS}")
     return requested
 
 

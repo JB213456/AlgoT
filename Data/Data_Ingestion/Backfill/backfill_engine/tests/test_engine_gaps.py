@@ -12,27 +12,44 @@ def test_normalize_resolution_passthrough_for_unknown_token():
 
 
 def test_missing_ranges_no_existing_coverage():
-    assert _missing_ranges(None, "2020-01-01", "2020-02-01") == [("2020-01-01", "2020-02-01")]
+    assert _missing_ranges([], "2020-01-01", "2020-02-01") == [("2020-01-01", "2020-02-01")]
 
 
 def test_missing_ranges_fully_covered():
-    existing = ("2020-01-01", "2020-02-01")
-    assert _missing_ranges(existing, "2020-01-05", "2020-01-20") == []
+    covered = [("2020-01-01", "2020-02-01")]
+    assert _missing_ranges(covered, "2020-01-05", "2020-01-20") == []
 
 
 def test_missing_ranges_extends_before_and_after():
-    existing = ("2020-01-10", "2020-01-20")
-    gaps = _missing_ranges(existing, "2020-01-01", "2020-01-31")
+    covered = [("2020-01-10", "2020-01-20")]
+    gaps = _missing_ranges(covered, "2020-01-01", "2020-01-31")
     assert gaps[0] == ("2020-01-01", "2020-01-09")
     assert gaps[1][0] >= "2020-01-20"
     assert gaps[1][1] == "2020-01-31"
 
 
 def test_missing_ranges_extends_after_only():
-    existing = ("2020-01-01", "2020-01-20")
-    gaps = _missing_ranges(existing, "2020-01-01", "2020-01-31")
+    covered = [("2020-01-01", "2020-01-20")]
+    gaps = _missing_ranges(covered, "2020-01-01", "2020-01-31")
     assert len(gaps) == 1
     assert gaps[0][1] == "2020-01-31"
+
+
+def test_missing_ranges_detects_hole_between_two_covered_ranges():
+    """A failed chunk in the middle of an otherwise-successful run must still
+    show up as missing -- this is what a single min/max envelope couldn't
+    represent."""
+    covered = [("2020-01-01", "2020-01-10"), ("2020-01-20", "2020-01-31")]
+    gaps = _missing_ranges(covered, "2020-01-01", "2020-01-31")
+    assert len(gaps) == 1
+    assert gaps[0][0] >= "2020-01-10"
+    assert gaps[0][1] <= "2020-01-20"
+
+
+def test_missing_ranges_unordered_covered_list():
+    covered = [("2020-01-20", "2020-01-31"), ("2020-01-01", "2020-01-10")]
+    gaps = _missing_ranges(covered, "2020-01-01", "2020-01-31")
+    assert len(gaps) == 1
 
 
 def test_chunk_range_splits_into_requested_day_windows():
