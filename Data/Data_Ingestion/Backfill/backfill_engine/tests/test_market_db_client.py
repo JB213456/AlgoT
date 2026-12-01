@@ -156,6 +156,51 @@ async def test_ingest_earnings_labels_estimate_as_analyst_consensus():
 
 
 @pytest.mark.asyncio
+async def test_ingest_earnings_passes_through_period_end():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/datasets/earnings/write").mock(
+                return_value=Response(200, json={"rows_written": 1}))
+            rec = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="AAPL",
+                                    as_of="2023-11-03T00:00:00Z", statement_type="earnings", period="2023-FY",
+                                    fields_json=json.dumps({"eps_actual": 6.13}), period_end="2023-09-30")
+            await client.ingest_record(rec)
+            body = json.loads(route.calls.last.request.content)
+            assert body["records"][0]["period_end_date"] == "2023-09-30"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_ingest_financial_statements_distinguishes_comparative_periods():
+    """Regression for the AMGN finding: one filing reports two periods'
+    worth of the same line item under the same fy/fp/filed label -- the
+    write path must key them by period_end, not collapse them.
+    """
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/datasets/financial_statements/write").mock(
+                return_value=Response(200, json={"rows_written": 1}))
+            current = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="AMGN",
+                                        as_of="2011-02-25T00:00:00Z", statement_type="balance_sheet",
+                                        period="2010-FY", fields_json=json.dumps({"AccountsPayableCurrent": 716000000}),
+                                        period_end="2010-12-31")
+            prior = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="AMGN",
+                                      as_of="2011-02-25T00:00:00Z", statement_type="balance_sheet",
+                                      period="2010-FY", fields_json=json.dumps({"AccountsPayableCurrent": 574000000}),
+                                      period_end="2009-12-31")
+            await client.ingest_record(current)
+            await client.ingest_record(prior)
+            bodies = [json.loads(call.request.content) for call in route.calls]
+            period_ends = {body["records"][0]["period_end_date"]: body["records"][0]["value"] for body in bodies}
+            assert period_ends == {"2010-12-31": 716000000, "2009-12-31": 574000000}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_ingest_earnings_without_estimate_leaves_estimate_type_null():
     client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:

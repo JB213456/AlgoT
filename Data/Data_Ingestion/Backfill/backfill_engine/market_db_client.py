@@ -145,6 +145,13 @@ def _fundamental_to_records(obj: Any) -> tuple[str, list[dict]]:
     fields = json.loads(obj.fields_json) if obj.fields_json else {}
     as_of = _parse_ts(obj.as_of)
 
+    # The point's own period-end (e.g. XBRL's "end"), when the provider
+    # supplied one -- see providers/sec_edgar.py's module docstring for why
+    # this (not fy/fp/filed alone) is what actually identifies a data point:
+    # a single filing reports multiple periods' worth of comparative figures
+    # under the same fy/fp/filed label.
+    period_end = _parse_date_only(getattr(obj, "period_end", None)) if getattr(obj, "period_end", None) else None
+
     if obj.statement_type == "earnings":
         fiscal_year, fiscal_period = _parse_period(obj.period)
         has_estimate = fields.get("eps_estimate") is not None or fields.get("revenue_estimate") is not None
@@ -156,6 +163,7 @@ def _fundamental_to_records(obj: Any) -> tuple[str, list[dict]]:
             # supplies real analyst-consensus figures here, never a
             # model-generated one -- see schema.py's estimate_type docstring.
             "estimate_type": "analyst_consensus" if has_estimate else None,
+            "period_end_date": period_end,
             "timestamp": as_of,
         }]
 
@@ -169,7 +177,7 @@ def _fundamental_to_records(obj: Any) -> tuple[str, list[dict]]:
     return "financial_statements", [
         {
             "symbol": obj.symbol, "statement_type": obj.statement_type, "fiscal_year": fiscal_year,
-            "fiscal_period": fiscal_period, "period_end_date": None, "filed_date": as_of[:10],
+            "fiscal_period": fiscal_period, "period_end_date": period_end, "filed_date": as_of[:10],
             "line_item": k, "value": v, "currency": fields.get("currency"), "timestamp": as_of,
         }
         for k, v in fields.items() if isinstance(v, (int, float))

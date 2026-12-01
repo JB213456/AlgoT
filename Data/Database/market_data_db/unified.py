@@ -283,7 +283,12 @@ class UnifiedMarketDataDB:
         """
         pk_cols = set(spec.primary_key)
         value_cols = [n for n in spec.schema.names if n not in pk_cols and n not in ("ingested_at", "raw")]
-        pk_match = " AND ".join(f't."{c}" = s."{c}"' for c in spec.primary_key)
+        # IS NOT DISTINCT FROM throughout, not plain '=': a nullable primary-key
+        # column (e.g. financial_statements/earnings' period_end_date) would
+        # otherwise never match between two NULLs ('NULL = NULL' is NULL, not
+        # TRUE, in SQL), silently defeating idempotency for exactly the rows
+        # that most need it -- a provider that can't supply period_end at all.
+        pk_match = " AND ".join(f't."{c}" IS NOT DISTINCT FROM s."{c}"' for c in spec.primary_key)
         value_match = " AND ".join(f't."{c}" IS NOT DISTINCT FROM s."{c}"' for c in value_cols)
         predicate = pk_match if not value_cols else f"{pk_match} AND {value_match}"
         return f"SELECT 1 FROM observations_{ds.value} t WHERE {predicate}"

@@ -13,6 +13,17 @@ not just a period label -- which is exactly the point-in-time guarantee
 this platform's backtests depend on (see CLAUDE.md: "filed_date < as_of").
 No API key, no quota beyond a documented rate limit, free forever.
 
+EDGAR's own `fy`/`fp` fields label which fiscal period a *filing*
+principally covers, not which period a specific data *point* covers: a
+10-K's balance sheet reports both its own year-end and the prior year's
+comparative figure, and both points carry the SAME fy/fp/filed from that
+one filing -- only each point's own `end` date actually distinguishes them.
+Treating fy/fp/filed as a point's identity (as an earlier version of this
+file did) silently collides two different numbers under one key; `end` is
+threaded through as FundamentalRecord.period_end specifically so the
+database's primary key can tell them apart (see schema.py's
+financial_statements/earnings `period_end_date`).
+
 Two SEC-documented requirements, both enforced here:
 - A descriptive `User-Agent` identifying the requester (SEC blocks generic
   or missing ones). Set via the SEC_EDGAR_USER_AGENT env var; the default
@@ -207,6 +218,7 @@ class SECEdgarProvider(Provider):
                 for point in unit_values:
                     val = point.get("val")
                     filed = point.get("filed")
+                    period_end = point.get("end")
                     fy, fp = point.get("fy"), point.get("fp")
                     if val is None or not filed or not fy or not fp:
                         continue
@@ -238,6 +250,7 @@ class SECEdgarProvider(Provider):
                     page.append(FundamentalRecord(
                         provider=self.name, feed="xbrl/companyfacts", symbol=symbol, as_of=filed,
                         statement_type=category, period=period, fields_json=json.dumps(fields),
+                        period_end=period_end,
                     ))
                     if len(page) >= 2000:
                         yield page

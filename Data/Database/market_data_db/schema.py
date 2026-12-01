@@ -157,7 +157,15 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             # timestamp column required by DatasetSpec contract; mirrors filed/period end
             pa.field("timestamp", UTC_TS, nullable=False),
         ]),
-        primary_key=("symbol", "statement_type", "fiscal_year", "fiscal_period", "line_item", "provider"),
+        # period_end_date is part of the key, not just metadata: EDGAR's own
+        # fy/fp/filed label is the *filing's* principal period, but one
+        # filing reports multiple distinct periods' figures (a 10-K's
+        # current year-end plus its prior-year comparative) under that same
+        # label -- only each point's own period end actually distinguishes
+        # them, so omitting it here silently collided two different values
+        # under one key. See providers/sec_edgar.py's module docstring.
+        primary_key=("symbol", "statement_type", "fiscal_year", "fiscal_period", "period_end_date",
+                     "line_item", "provider"),
         time_col="timestamp",
         symbol_col="symbol",
     ),
@@ -195,9 +203,15 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             # key -- the (fiscal_year, fiscal_period, provider) key already
             # separates most such sources from each other.
             pa.field("estimate_type", pa.string(), nullable=True),  # "analyst_consensus" | "model_generated"
+            # Part of the key, not just metadata -- same reason as
+            # financial_statements.period_end_date: one filing reports
+            # comparative EPS/revenue for more than one period under the
+            # same fy/fp/filed label, and only the point's own period end
+            # tells them apart. See providers/sec_edgar.py's module docstring.
+            pa.field("period_end_date", pa.date32(), nullable=True),
             pa.field("timestamp", UTC_TS, nullable=False),  # report date, midnight UTC
         ]),
-        primary_key=("symbol", "fiscal_year", "fiscal_period", "provider"),
+        primary_key=("symbol", "fiscal_year", "fiscal_period", "period_end_date", "provider"),
         time_col="timestamp",
         symbol_col="symbol",
     ),

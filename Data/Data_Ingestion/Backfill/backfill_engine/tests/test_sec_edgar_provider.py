@@ -23,6 +23,12 @@ COMPANY_FACTS = {
                 "label": "Assets",
                 "units": {
                     "USD": [
+                        # Real EDGAR shape (observed on AMGN/AccountsPayableCurrent):
+                        # the same filing reports its own year-end AND the prior
+                        # year's comparative figure, both under this identical
+                        # fy/fp/filed label -- only "end" tells them apart.
+                        {"end": "2022-09-30", "val": 300000000000, "accn": "0000320193-23-000106",
+                         "fy": 2023, "fp": "FY", "form": "10-K", "filed": "2023-11-03"},
                         {"end": "2023-09-30", "val": 352755000000, "accn": "0000320193-23-000106",
                          "fy": 2023, "fp": "FY", "form": "10-K", "filed": "2023-11-03"},
                     ],
@@ -70,19 +76,28 @@ async def test_fetch_fundamentals_classifies_and_parses_facts(tmp_path):
             async for page in provider.fetch_fundamentals("AAPL"):
                 pages.extend(page)
 
-            by_type = {r.statement_type: r for r in pages}
-            assert "balance_sheet" in by_type
-            assert json.loads(by_type["balance_sheet"].fields_json) == {"Assets": 352755000000}
-            assert by_type["balance_sheet"].as_of == "2023-11-03"
-            assert by_type["balance_sheet"].period == "2023-FY"
+            balance_sheet = [r for r in pages if r.statement_type == "balance_sheet"]
+            # Two Assets points share fy=2023/fp=FY/filed=2023-11-03 (the
+            # filing's own year-end plus its prior-year comparative) -- both
+            # must survive as distinct records, disambiguated only by
+            # period_end, not collapsed into one.
+            assert len(balance_sheet) == 2
+            by_period_end = {r.period_end: r for r in balance_sheet}
+            assert json.loads(by_period_end["2023-09-30"].fields_json) == {"Assets": 352755000000}
+            assert json.loads(by_period_end["2022-09-30"].fields_json) == {"Assets": 300000000000}
+            for r in balance_sheet:
+                assert r.as_of == "2023-11-03"
+                assert r.period == "2023-FY"
 
-            assert "earnings" in by_type
-            assert json.loads(by_type["earnings"].fields_json) == {"eps_actual": 6.13}
+            earnings = [r for r in pages if r.statement_type == "earnings"]
+            assert len(earnings) == 1
+            assert json.loads(earnings[0].fields_json) == {"eps_actual": 6.13}
+            assert earnings[0].period_end == "2023-09-30"
 
             # SomeUnmappedConcept has no classification and is skipped. AssetsCurrent's
             # one data point has fp="CY" (not Q1-4/FY) -- it must be quarantined into
             # the generic "profile" bucket, not dropped or passed downstream to crash on.
-            assert len(pages) == 3
+            assert len(pages) == 4
             quarantined = [r for r in pages if r.statement_type == "profile"]
             assert len(quarantined) == 1
             assert json.loads(quarantined[0].fields_json) == {"unrecognized_fiscal_period:AssetsCurrent:CY": 1}

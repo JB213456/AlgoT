@@ -384,6 +384,34 @@ def test_recompute_coverage_matches_table_after_dedup(tmp_path):
         assert int(after.row_count.sum()) == 1
 
 
+def test_financial_statements_distinguishes_comparative_periods_in_one_filing(tmp_path):
+    """One filing (same symbol/statement_type/fiscal_year/fiscal_period/
+    line_item/provider/filed) reporting two periods' figures -- current
+    year-end and the prior year's comparative -- must store both, keyed
+    apart by period_end_date, not collapse into one row or dedupe one away.
+    """
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        filed = "2011-02-25T00:00:00Z"
+        current = {
+            "symbol": "AMGN", "statement_type": "balance_sheet", "fiscal_year": 2010,
+            "fiscal_period": "FY", "period_end_date": "2010-12-31", "filed_date": "2011-02-25",
+            "line_item": "AccountsPayableCurrent", "value": 716000000.0, "currency": "USD",
+            "timestamp": filed,
+        }
+        prior = {**current, "period_end_date": "2009-12-31", "value": 574000000.0}
+        db.write(Dataset.FINANCIAL_STATEMENTS, [current, prior], provider="sec_edgar", source="backfill")
+
+        rows = db.read(Dataset.FINANCIAL_STATEMENTS, symbols=["AMGN"], dedup=None)
+        assert len(rows) == 2
+        by_period_end = dict(zip(rows["period_end_date"].astype(str), rows["value"]))
+        assert by_period_end == {"2010-12-31": 716000000.0, "2009-12-31": 574000000.0}
+
+        # Re-sending the exact same two rows must still be a no-op (idempotent
+        # writes must not have regressed just because the key grew wider).
+        assert db.write(Dataset.FINANCIAL_STATEMENTS, [current, prior],
+                        provider="sec_edgar", source="backfill") == 0
+
+
 def test_invalid_write_does_not_change_observations(tmp_path):
     with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
         with pytest.raises(ValueError, match="missing required column"):

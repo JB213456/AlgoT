@@ -111,6 +111,12 @@ class FundamentalRecord:
     statement_type: str  # "income" | "balance_sheet" | "cash_flow" | "earnings" | "profile"
     period: str  # e.g. "2024-Q4" or "2024-FY"
     fields_json: str  # raw normalized JSON blob of the statement/earnings fields
+    # The data point's own period-end date (e.g. XBRL's "end"), when the
+    # provider can supply one -- distinct from `period`/fy+fp, which can be
+    # the *filing's* label rather than this specific point's own period (a
+    # 10-K reports both its own year-end and the prior year's comparative
+    # figure under the same fy/fp/filed label; only `end` tells them apart).
+    period_end: str | None = None
 
 
 @dataclass(frozen=True)
