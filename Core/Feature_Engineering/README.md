@@ -3,7 +3,8 @@
 Independent Python package and internal HTTP service. It reads only the unified
 `market-data-db` API, stores derived snapshots in a small SQLite cache, and
 never writes or duplicates raw market data. The image is
-`algot-feature-engineering`; manifests target `algot-core`. It is **not deployed**.
+`algot-feature-engineering`; manifests target `algot-core`. It was deployed to
+the Oracle ARM64 cluster on 1 December 2026 by signed image digest.
 
 ## Run and use
 
@@ -114,6 +115,28 @@ and 768 MiB, and uses a 256 MiB ephemeral cache volume. Readiness checks the
 database `/health` endpoint. The namespace and network policies only permit
 DNS and database egress.
 
+## Oracle deployment
+
+The signed ARM64 image is built and published with the shared
+`deployment/scripts/build-arm64-images.sh feature-engineering` command. The
+`deployment/scripts/deploy-features.sh` command verifies the image signature,
+creates the `algot-core` namespace and Vault-backed secrets, applies the
+network policies and manifests, and waits for rollout. Set `KUBECONFIG` to
+the current OKE config and place the pinned security tools on `PATH` first.
+The deployment is internal ClusterIP only.
+
+On 1 December 2026 the deployed service passed live readiness and liveness,
+authenticated catalogue and computation, history, observed-surface missing
+coverage, Prometheus metrics, ClusterIP DNS, and invalid-future-request checks.
+AAPL and SPY current-day requests produced non-null returns, beta, realized
+volatility and relative volume from the Oracle market database. A two-symbol
+request took 0.579 seconds on its first call and 0.003 seconds when cached.
+Historical AAPL requests before its reference record returned null with
+`no active point-in-time reference row`; historical reference coverage is
+required before those dates can yield survivorship-safe features. The deployed
+pod was Ready with zero restarts. The cluster Metrics API was unavailable, so
+live CPU and memory usage could not be read with `kubectl top`.
+
 ## Verification
 
 `PYTHONPATH=Core/Feature_Engineering:Data/Database Data/Database/.venv/bin/python -m pytest -q Core/Feature_Engineering/tests`
@@ -128,7 +151,6 @@ alignment, and derived-cache reuse. The bounded synthetic benchmark measured
 each with 380 bars. Peak process RSS was **147 MB** in the 100-symbol run.
 Ruff, Actionlint, manifest policy validation, and an AMD64 Docker build/import
 smoke test passed; the authenticated catalogue returned HTTP 200 from a local
-container. The local AMD64 host cannot execute ARM64 Docker build
-steps without binfmt/QEMU; the ARM64 build is wired into CI on a native ARM
-runner but has not run in this workspace. No deployed database integration or
-Oracle deployment was performed.
+container. The ARM64 image was later built and smoke-tested under emulation,
+scanned with zero fixable high or critical findings, signed, attested and
+deployed by immutable digest. Native ARM64 CI has not run in this workspace.

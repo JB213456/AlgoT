@@ -44,7 +44,17 @@ ARCH="$(DOCKER_CONFIG="$WORK" docker buildx imagetools inspect "$IMAGE" --format
 
 kubectl apply -f "$REPO_ROOT/kubernetes/features/namespace.yaml"
 bash "$SCRIPT_DIR/vault-secrets.sh" feature-key
-bash "$SCRIPT_DIR/vault-secrets.sh" sync-features
+# OCI Vault can take a few seconds to expose a newly created secret bundle.
+for attempt in 1 2 3 4 5; do
+  if bash "$SCRIPT_DIR/vault-secrets.sh" sync-features; then
+    break
+  fi
+  if [[ "$attempt" == 5 ]]; then
+    echo "FATAL: feature secret sync failed after five attempts" >&2
+    exit 1
+  fi
+  sleep 3
+done
 kubectl apply -f "$REPO_ROOT/kubernetes/networking/network-policies.yaml"
 kubectl apply -f "$REPO_ROOT/kubernetes/features/network-policy.yaml"
 kubectl apply -f "$REPO_ROOT/kubernetes/features/service.yaml"
