@@ -276,6 +276,69 @@ def test_aggregate_bars_rejects_unsupported_target(tmp_path):
                               datetime(2024, 1, 2, tzinfo=timezone.utc))
 
 
+def test_remove_duplicate_observations_keeps_corrections_and_distinct_rows(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        # write() is idempotent by design now, so simulate the legacy
+        # duplicate bloat it prevents going forward by inserting directly.
+        bar = _bar(100.0)
+        db.write(Dataset.BARS, [bar], provider="alpaca", source="backfill")
+        db._con.execute(
+            "INSERT INTO observations_bars (symbol, asset_class, timeframe, timestamp, open, high, low, "
+            'close, volume, trade_count, vwap, provider, source, ingested_at, raw) '
+            "SELECT symbol, asset_class, timeframe, timestamp, open, high, low, close, volume, "
+            "trade_count, vwap, provider, source, ingested_at, raw FROM observations_bars WHERE symbol = 'AAPL'"
+        )
+        assert db.row_count(Dataset.BARS, dedup=None) == 2
+
+        # A correction (different close) at the same key must survive.
+        corrected = dict(bar, close=105.0)
+        db.write(Dataset.BARS, [corrected], provider="alpaca", source="backfill")
+        assert db.row_count(Dataset.BARS, dedup=None) == 3
+
+        # A distinct symbol/provider must also survive untouched.
+        db.write(Dataset.BARS, [_bar(50.0, "2024-01-03T00:00:00Z")], provider="other", source="live")
+        assert db.row_count(Dataset.BARS, dedup=None) == 4
+
+        removed = db.remove_duplicate_observations(Dataset.BARS)
+        assert removed == 1
+        assert db.row_count(Dataset.BARS, dedup=None) == 3
+        # Raw storage still has all three distinct rows (the correction and
+        # the duplicate's original both survived, only the exact repeat of
+        # the original was removed).
+        remaining = db.read(Dataset.BARS, dedup=None)
+        assert sorted(remaining["close"].tolist()) == [50.0, 100.0, 105.0]
+        # A canonical read of the corrected key still resolves to the
+        # correction, exactly as before the cleanup (the 50.0 bar is a
+        # different timestamp, so it appears as its own canonical row).
+        assert sorted(db.read(Dataset.BARS, symbols=["AAPL"])["close"].tolist()) == [50.0, 105.0]
+
+
+def test_recompute_coverage_matches_table_after_dedup(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        bar = _bar(100.0)
+        db.write(Dataset.BARS, [bar], provider="alpaca", source="backfill")
+        db._con.execute(
+            "INSERT INTO observations_bars (symbol, asset_class, timeframe, timestamp, open, high, low, "
+            'close, volume, trade_count, vwap, provider, source, ingested_at, raw) '
+            "SELECT symbol, asset_class, timeframe, timestamp, open, high, low, close, volume, "
+            "trade_count, vwap, provider, source, ingested_at, raw FROM observations_bars WHERE symbol = 'AAPL'"
+        )
+        # The raw insert above bypasses _update_coverage (only write() calls
+        # it), so bump row_count by hand to reproduce the real staleness: the
+        # pre-fix write() path called _update_coverage on every write,
+        # duplicate or not, so coverage.row_count double-counted exactly
+        # like this once a duplicate had been written.
+        db._con.execute("UPDATE coverage SET row_count = row_count + 1 WHERE dataset = 'bars'")
+        before = db.coverage(Dataset.BARS, "AAPL")
+        assert int(before.row_count.sum()) == 2  # stale: counts the duplicate too
+
+        db.remove_duplicate_observations(Dataset.BARS)
+        rebuilt = db.recompute_coverage(Dataset.BARS)
+        assert rebuilt == 1
+        after = db.coverage(Dataset.BARS, "AAPL")
+        assert int(after.row_count.sum()) == 1
+
+
 def test_invalid_write_does_not_change_observations(tmp_path):
     with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
         with pytest.raises(ValueError, match="missing required column"):

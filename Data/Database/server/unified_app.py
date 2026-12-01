@@ -165,6 +165,15 @@ def duplicates(dataset: str, db: UnifiedMarketDataDB = Depends(get_db),
     return db.duplicates(_dataset(dataset))
 
 
+@app.post("/v1/datasets/{dataset}/integrity/deduplicate")
+def deduplicate(dataset: str, db: UnifiedMarketDataDB = Depends(get_db),
+                _: str = Depends(require_api_key)):
+    ds = _dataset(dataset)
+    rows_removed = db.remove_duplicate_observations(ds)
+    coverage_rows = db.recompute_coverage(ds)
+    return {"dataset": dataset, "rows_removed": rows_removed, "coverage_rows_rebuilt": coverage_rows}
+
+
 @app.get("/v1/datasets/{dataset}/integrity/gaps")
 def gaps(dataset: str, symbol: str, max_gap_seconds: float,
          db: UnifiedMarketDataDB = Depends(get_db),

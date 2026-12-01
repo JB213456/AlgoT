@@ -108,6 +108,25 @@ def test_aggregate_bars_endpoint_rejects_unsupported_target(client):
     assert response.status_code == 400
 
 
+def test_deduplicate_endpoint_is_a_noop_on_already_clean_data(client):
+    """The HTTP contract, on data write() already kept clean (idempotent
+    writes mean a repeated write never creates a duplicate here) -- the
+    real duplicate-removal behavior itself is covered directly against
+    UnifiedMarketDataDB in test_unified.py, which can seed a raw duplicate
+    row the HTTP write path no longer allows.
+    """
+    bar = {
+        "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+        "timestamp": "2024-01-02T14:30:00Z", "open": 1, "high": 2, "low": 0.5,
+        "close": 1.5, "volume": 100.0, "trade_count": 10, "vwap": 1.5,
+    }
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill", "records": [bar]})
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill", "records": [bar]})
+
+    result = client.post("/v1/datasets/bars/integrity/deduplicate").json()
+    assert result == {"dataset": "bars", "rows_removed": 0, "coverage_rows_rebuilt": 1}
+
+
 def test_requires_api_key(client):
     client.headers.pop("X-API-Key")
     response = client.post("/v1/tasks", json={

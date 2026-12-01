@@ -13,7 +13,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 #   libzstd1  CVE-2026-124851  uninitialised-buffer information disclosure
 #
 # Applied in `base` so the builder and runtime stages share one patched layer.
-RUN apt-get update \
+#
+# The base image's apt sources default to plain http://, and this cluster's
+# egress only permits outbound 443, not 80 (confirmed by a live probe: TLS
+# to deb.debian.org on 443 succeeds, the same IP on 80 times out) -- so
+# rewrite to https:// first, covering either the classic sources.list or the
+# deb822 sources.list.d/*.sources layout, whichever this base image ships.
+RUN find /etc/apt \( -name '*.list' -o -name '*.sources' \) -exec sed -i \
+        -e 's|http://deb.debian.org|https://deb.debian.org|g' \
+        -e 's|http://security.debian.org|https://security.debian.org|g' \
+        -e 's|http://snapshot.debian.org|https://snapshot.debian.org|g' {} + \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
     && rm -rf /var/lib/apt/lists/*

@@ -453,6 +453,59 @@ class UnifiedMarketDataDB:
         return {"duplicate_keys": int(totals[0]), "duplicate_rows": int(totals[1]),
                 "sample": sample.to_dict(orient="records")}
 
+    def remove_duplicate_observations(self, dataset: Dataset | str) -> int:
+        """Permanently delete exact duplicate rows (identical across every
+        stored column, not just the primary key) from a dataset table,
+        keeping the lowest _observation_id of each group.
+
+        Deliberately narrower than write()'s write-time idempotency check:
+        this only ever removes a row that is a byte-for-byte repeat of
+        another, including ingested_at, so it can never be mistaken for
+        deleting one half of a legitimate correction/restatement (which
+        differs in a value column) or two otherwise-identical re-ingestions
+        that happened to get different ingested_at stamps -- either of
+        those must survive this cleanup unchanged. This exists to clean up
+        bloat accumulated by re-run/retried batches before write()'s
+        idempotency check existed; new writes no longer create these.
+        """
+        ds = Dataset(dataset)
+        spec = get_spec(ds)
+        table = f"observations_{ds.value}"
+        cols = ", ".join(f'"{n}"' for n in spec.schema.names)
+        with self._lock:
+            deleted = self._con.execute(
+                f"DELETE FROM {table} WHERE _observation_id NOT IN "
+                f"(SELECT MIN(_observation_id) FROM {table} GROUP BY {cols}) "
+                "RETURNING _observation_id"
+            ).fetchall()
+        return len(deleted)
+
+    def recompute_coverage(self, dataset: Dataset | str) -> int:
+        """Rebuild this dataset's `coverage` rows directly from its
+        observations table, replacing the incrementally-accumulated values.
+
+        Needed after remove_duplicate_observations: coverage.row_count was
+        incremented once per write, including the now-removed duplicates,
+        so only a from-scratch recompute makes it accurate again.
+        """
+        ds = Dataset(dataset)
+        spec = get_spec(ds)
+        if spec.symbol_col is None:
+            return 0
+        table = f"observations_{ds.value}"
+        with self._lock:
+            self._con.execute("DELETE FROM coverage WHERE dataset = ?", [ds.value])
+            rows = self._con.execute(f"""
+                INSERT INTO coverage (dataset, provider, source, symbol,
+                                     min_ts_ns, max_ts_ns, row_count, last_updated_ns)
+                SELECT ?, provider, source, "{spec.symbol_col}",
+                       MIN("{spec.time_col}"), MAX("{spec.time_col}"), COUNT(*), ?
+                FROM {table}
+                GROUP BY provider, source, "{spec.symbol_col}"
+                RETURNING 1
+            """, [ds.value, _ns(now_utc())]).fetchall()
+        return len(rows)
+
     def gaps(self, dataset: Dataset | str, symbol: str, *,
              max_gap_seconds: float) -> pd.DataFrame:
         ds = Dataset(dataset)
