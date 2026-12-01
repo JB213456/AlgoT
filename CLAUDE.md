@@ -199,6 +199,19 @@ any already-running instance of the broken behavior is actually replaced:
   don't silently let a known-broken run continue on the assumption that
   "the fix is deployed" already covers it.
 
+### If a service/module has no tests, that's a gap to fix, not a gap to report around
+"Completely tested" means every service and module that has real logic has
+a test suite exercising it — not just the ones that already happen to have
+one. Before reporting testing as done:
+- Check each touched (or claimed-covered) module for an existing test file.
+  If there isn't one, write one before saying anything is tested — don't
+  settle for running whatever suites already exist and calling that
+  "complete."
+- This applies to operational/glue scripts too (CLI entrypoints, group/
+  backfill driver scripts, seed scripts), not just library code — if it has
+  branching logic, it needs a test, even if it's normally invoked by a
+  human or a Job rather than imported.
+
 ### Test completely before saying something is done
 Do not tell the user a change is ready, or ask them to deploy/commit/approve
 it, until it has actually been run and verified — not just written, not just
