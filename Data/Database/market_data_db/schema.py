@@ -183,6 +183,18 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             pa.field("eps_actual", pa.float64(), nullable=True),
             pa.field("revenue_estimate", pa.float64(), nullable=True),
             pa.field("revenue_actual", pa.float64(), nullable=True),
+            # req 14: *_estimate must never mix real analyst consensus (e.g. a
+            # data provider's own sell-side survey) with a model-generated
+            # figure (e.g. a Standardised Unexpected Earnings baseline a
+            # strategy computes itself) under one ambiguous number. This
+            # column records which kind *_estimate is; a writer that cannot
+            # say which (the current providers only ever supply analyst
+            # consensus) may leave it null, but a writer of model-generated
+            # figures MUST set it to "model_generated" rather than write into
+            # this row's *_estimate fields unlabeled. Not part of the primary
+            # key -- the (fiscal_year, fiscal_period, provider) key already
+            # separates most such sources from each other.
+            pa.field("estimate_type", pa.string(), nullable=True),  # "analyst_consensus" | "model_generated"
             pa.field("timestamp", UTC_TS, nullable=False),  # report date, midnight UTC
         ]),
         primary_key=("symbol", "fiscal_year", "fiscal_period", "provider"),
@@ -234,6 +246,13 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             # this column to find their assigned symbols instead of
             # hardcoding a symbol list; see deployment/scripts/backfill_groups/.
             pa.field("backfill_group", pa.string(), nullable=True),
+            # Ingestion profile (req 5): which provider a backfill group script
+            # should prefer for this symbol's bars, and how far back to backfill
+            # by default. Both nullable/optional -- a null preferred_provider
+            # means "use the group's full provider list, as before"; a null
+            # coverage_start means "use the group's own default start date".
+            pa.field("preferred_provider", pa.string(), nullable=True),
+            pa.field("coverage_start", pa.string(), nullable=True),  # "YYYY-MM-DD"
             pa.field("timestamp", UTC_TS, nullable=False),  # as-of, midnight UTC
         ]),
         primary_key=("symbol", "provider"),

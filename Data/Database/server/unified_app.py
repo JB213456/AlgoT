@@ -299,3 +299,52 @@ def clear_provider_cooldown(provider: str, db: UnifiedMarketDataDB = Depends(get
                             _: str = Depends(require_api_key)):
     db.clear_provider_cooldown(provider)
     return {"provider": provider, "cleared": True}
+
+
+class SetReservationRequest(BaseModel):
+    owner: str
+    reserved_per_minute: float
+    ttl_seconds: float
+
+
+@app.post("/v1/providers/{provider}/reservation")
+def set_provider_reservation(provider: str, body: SetReservationRequest,
+                             db: UnifiedMarketDataDB = Depends(get_db),
+                             _: str = Depends(require_api_key)):
+    db.set_provider_reservation(provider, body.reserved_per_minute, owner=body.owner,
+                                ttl_seconds=body.ttl_seconds)
+    return {"provider": provider}
+
+
+@app.get("/v1/providers/{provider}/reservation")
+def get_provider_reservation(provider: str, db: UnifiedMarketDataDB = Depends(get_db),
+                             _: str = Depends(require_api_key)):
+    return {"reservation": db.get_provider_reservation(provider)}
+
+
+class AggregateBarsRequest(BaseModel):
+    symbol: str
+    from_timeframe: str
+    to_timeframe: str
+    start: datetime
+    end: datetime
+    session_timezone: str = "America/New_York"
+    min_completeness: float = 0.5
+
+
+@app.post("/v1/datasets/bars/aggregate")
+def aggregate_bars(body: AggregateBarsRequest, db: UnifiedMarketDataDB = Depends(get_db),
+                   _: str = Depends(require_api_key)):
+    try:
+        rows_written = db.aggregate_bars(body.symbol, body.from_timeframe, body.to_timeframe,
+                                         body.start, body.end, session_timezone=body.session_timezone,
+                                         min_completeness=body.min_completeness)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"rows_written": rows_written}
+
+
+@app.get("/v1/monitoring/status")
+def monitoring_status(recent_failures_limit: int = 20, db: UnifiedMarketDataDB = Depends(get_db),
+                      _: str = Depends(require_api_key)):
+    return db.monitoring_status(recent_failures_limit=recent_failures_limit)

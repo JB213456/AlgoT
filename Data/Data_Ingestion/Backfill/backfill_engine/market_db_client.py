@@ -147,10 +147,15 @@ def _fundamental_to_records(obj: Any) -> tuple[str, list[dict]]:
 
     if obj.statement_type == "earnings":
         fiscal_year, fiscal_period = _parse_period(obj.period)
+        has_estimate = fields.get("eps_estimate") is not None or fields.get("revenue_estimate") is not None
         return "earnings", [{
             "symbol": obj.symbol, "fiscal_year": fiscal_year, "fiscal_period": fiscal_period,
             "eps_estimate": fields.get("eps_estimate"), "eps_actual": fields.get("eps_actual"),
             "revenue_estimate": fields.get("revenue_estimate"), "revenue_actual": fields.get("revenue_actual"),
+            # Every current provider (Alpaca, LSE, SEC EDGAR) only ever
+            # supplies real analyst-consensus figures here, never a
+            # model-generated one -- see schema.py's estimate_type docstring.
+            "estimate_type": "analyst_consensus" if has_estimate else None,
             "timestamp": as_of,
         }]
 
@@ -234,6 +239,15 @@ class MarketDBClient:
             description=f"market_data_db set cooldown {provider}",
         )
         response.raise_for_status()
+
+    async def get_provider_reservation(self, provider: str) -> Optional[dict]:
+        response = await retry_request(
+            lambda: self._client.get(f"/v1/providers/{provider}/reservation"),
+            max_retries=self._max_retries, base_delay=self._retry_base_delay,
+            description=f"market_data_db get reservation {provider}",
+        )
+        response.raise_for_status()
+        return response.json().get("reservation")
 
     async def get_provider_cooldown(self, provider: str) -> Optional[dict]:
         response = await retry_request(

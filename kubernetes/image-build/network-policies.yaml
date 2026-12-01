@@ -1,0 +1,75 @@
+# Network isolation for the ephemeral ARM64 build namespace (algot-build).
+#
+# build-arm64-images.sh creates this namespace fresh for each BUILD_MODE=cluster
+# run and deletes it afterward; until now it carried no NetworkPolicy at all,
+# which is not "isolation weakened" (there was nothing to weaken) but does mean
+# a build pod could reach anywhere else in the VCN, including algot-data's
+# otherwise locked-down database Service (see
+# kubernetes/networking/network-policies.yaml's database-ingress policy, which
+# only an explicit podSelector/namespaceSelector can pass). These policies
+# close that gap the same way algot-data's own default-deny-all + explicit
+# allows do, while still letting a build reach what it actually needs: DNS,
+# and the public internet for the OCI Container Registry push plus the
+# Debian/PyPI package mirrors each service's Dockerfile pulls from. Applied
+# with the namespace name substituted if BUILD_NAMESPACE overrides the
+# "algot-build" default -- see build-arm64-images.sh.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: algot-build
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# DNS is required to resolve the registry and package-mirror hostnames below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: algot-build
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# OCIR image push and Debian/PyPI package mirrors are both plain internet
+# HTTP/HTTPS. Excluding every private range means a build pod still cannot
+# reach anything else in the VCN or cluster -- only the public internet --
+# so this does not reopen the path to algot-data that database-ingress
+# exists to block.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-package-and-registry-egress
+  namespace: algot-build
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80

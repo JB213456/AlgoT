@@ -37,6 +37,11 @@ WORKLOAD_KINDS = {"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "P
 # current context points at, so silence is a violation too, not a default.
 TARGET_NAMESPACE = "algot-data"
 FEATURE_NAMESPACE = "algot-core"
+# algot-build is the ephemeral namespace build-arm64-images.sh creates (and
+# deletes) per BUILD_MODE=cluster run; its manifests apply directly via that
+# script, not deploy-data-platform.sh's algot-data rollout, so they get their
+# own exempted path the same way /features/ does for algot-core.
+BUILD_NAMESPACE = "algot-build"
 
 # Kinds that have no namespace by definition. Anything not listed here is
 # treated as namespaced and must name the target namespace explicitly.
@@ -99,7 +104,12 @@ def check_document(doc: dict, path: str, problems: list[Problem]) -> None:
 
     # --- scope: each manifest area is confined to its designated namespace ---
     namespace = (doc.get("metadata") or {}).get("namespace")
-    allowed_namespace = FEATURE_NAMESPACE if "/features/" in path else TARGET_NAMESPACE
+    if "/features/" in path:
+        allowed_namespace = FEATURE_NAMESPACE
+    elif "/image-build/" in path:
+        allowed_namespace = BUILD_NAMESPACE
+    else:
+        allowed_namespace = TARGET_NAMESPACE
     if kind == "Namespace":
         if name != allowed_namespace:
             problems.append(Problem(path, obj, f"this path may only create the {allowed_namespace} namespace, not {name!r}."))

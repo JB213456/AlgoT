@@ -185,6 +185,15 @@ class UnifiedMarketDataDB:
                 updated_at_ns BIGINT NOT NULL
             )
         """)
+        self._con.execute("""
+            CREATE TABLE IF NOT EXISTS provider_reservations (
+                provider VARCHAR PRIMARY KEY,
+                owner VARCHAR NOT NULL,
+                reserved_per_minute DOUBLE NOT NULL,
+                expires_at_ns BIGINT NOT NULL,
+                updated_at_ns BIGINT NOT NULL
+            )
+        """)
         for ds in Dataset:
             spec = get_spec(ds)
             fields = ", ".join(f'"{f.name}" {_sql_type(f)}' for f in spec.schema)
@@ -472,6 +481,85 @@ class UnifiedMarketDataDB:
             frame[name.replace("_ns", "_ts")] = pd.to_datetime(frame.pop(name), unit="ns", utc=True)
         return frame[["prev_ts", "next_ts", "gap_seconds"]]
 
+    # -- Bar aggregation (req 6) ----------------------------------------------
+    # Deriving e.g. 1Hour/1Day bars from already-fetched 1Min bars avoids a
+    # second round of provider requests for the same underlying price history
+    # at a coarser resolution. Only two targets are supported for now --
+    # 1Hour and 1Day -- since those are what backfill's own standard group
+    # requests separately today (see Data_Ingestion/.../groups/standard.py).
+
+    _AGGREGATION_BUCKET_FREQ = {"1Hour": "h", "1Day": "D"}
+    # A full regular session's bar count at the SOURCE resolution, used as the
+    # completeness denominator. No real exchange-calendar dependency yet (see
+    # the method docstring) -- this is a fixed NYSE-regular-session estimate,
+    # not a live calendar lookup, so a holiday-shortened session is simply
+    # under-covered and skipped rather than mis-aggregated.
+    _EXPECTED_SOURCE_BAR_COUNT = {
+        ("1Min", "1Hour"): 60, ("5Min", "1Hour"): 12, ("15Min", "1Hour"): 4,
+        ("1Min", "1Day"): 390, ("5Min", "1Day"): 78, ("15Min", "1Day"): 26, ("1Hour", "1Day"): 7,
+    }
+
+    def aggregate_bars(self, symbol: str, from_timeframe: str, to_timeframe: str,
+                       start: datetime, end: datetime, *, session_timezone: str = "America/New_York",
+                       min_completeness: float = 0.5) -> int:
+        """Derive `to_timeframe` bars from already-stored `from_timeframe` bars
+        for one symbol over [start, end), instead of fetching that resolution
+        from a provider.
+
+        Written with provider=f"aggregated_from_{from_timeframe}" and
+        source="aggregated" so an aggregated bar is never confused with an
+        authentic provider feed (req 6's "feed consistency"): canonical
+        read-time dedup (schema.py's BARS source_priority) always prefers a
+        real provider's own bar at the same symbol/timeframe/timestamp over
+        an aggregated one -- "aggregated" isn't in source_priority, so it
+        sorts last -- meaning these only fill in where the real provider has
+        no data at that resolution, never silently override it.
+
+        A bucket is skipped (not aggregated) when its source bar count is
+        below `min_completeness` of a full regular session (see
+        _EXPECTED_SOURCE_BAR_COUNT) -- req 6's "data completeness" check.
+        `vwap` here is a volume-weighted average of the source bars' close
+        prices, an approximation (true VWAP needs trade-level data, not
+        bars) -- good enough for feature use, not interchangeable with a
+        provider's own tick-level vwap.
+        """
+        if to_timeframe not in self._AGGREGATION_BUCKET_FREQ:
+            raise ValueError(f"unsupported aggregation target: {to_timeframe!r}")
+        expected = self._EXPECTED_SOURCE_BAR_COUNT.get((from_timeframe, to_timeframe))
+        if expected is None:
+            raise ValueError(f"no aggregation path from {from_timeframe!r} to {to_timeframe!r}")
+
+        source = self.read(Dataset.BARS, symbols=[symbol], start=start, end=end, dedup="canonical",
+                           columns=["asset_class", "timeframe", "timestamp", "open", "high", "low",
+                                    "close", "volume", "trade_count", "vwap"])
+        source = source[source["timeframe"] == from_timeframe]
+        if source.empty:
+            return 0
+
+        local_ts = source["timestamp"].dt.tz_convert(session_timezone)
+        bucket = local_ts.dt.floor(self._AGGREGATION_BUCKET_FREQ[to_timeframe])
+        asset_class = source["asset_class"].iloc[0]
+
+        rows: list[dict[str, Any]] = []
+        for bucket_ts, group in source.assign(_bucket=bucket).groupby("_bucket"):
+            if len(group) < expected * min_completeness:
+                continue
+            ordered = group.sort_values("timestamp")
+            volume = float(ordered["volume"].sum())
+            trade_count = ordered["trade_count"]
+            rows.append({
+                "symbol": symbol, "asset_class": asset_class, "timeframe": to_timeframe,
+                "timestamp": bucket_ts.tz_convert("UTC"),
+                "open": float(ordered["open"].iloc[0]), "high": float(ordered["high"].max()),
+                "low": float(ordered["low"].min()), "close": float(ordered["close"].iloc[-1]),
+                "volume": volume,
+                "trade_count": int(trade_count.sum()) if trade_count.notna().any() else None,
+                "vwap": float((ordered["close"] * ordered["volume"]).sum() / volume) if volume else None,
+            })
+        if not rows:
+            return 0
+        return self.write(Dataset.BARS, rows, provider=f"aggregated_from_{from_timeframe}", source="aggregated")
+
     def get_latest(self, dataset: Dataset | str, symbol: str, *,
                    providers: Sequence[str] | None = None) -> pd.Series | None:
         spec = get_spec(dataset)
@@ -725,6 +813,89 @@ class UnifiedMarketDataDB:
     def clear_provider_cooldown(self, provider: str) -> None:
         with self._lock:
             self._con.execute("DELETE FROM provider_cooldowns WHERE provider = ?", [provider])
+
+    # -- Provider capacity reservations ---------------------------------------
+    # A higher-priority consumer of a provider's account-wide rate limit (live
+    # ingestion, see req 13: it must be prioritized over historical backfill)
+    # claims a slice of that limit here; a lower-priority consumer (backfill)
+    # reads it to shrink its own request rate by that much instead of both
+    # independently assuming they own the whole limit. Lease-like TTL: if the
+    # reservation holder stops renewing (crashed, redeployed), it expires and
+    # the full limit becomes available again automatically.
+
+    def set_provider_reservation(self, provider: str, reserved_per_minute: float, *,
+                                 owner: str, ttl_seconds: float) -> None:
+        now = _ns(now_utc())
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO provider_reservations (provider, owner, reserved_per_minute, expires_at_ns, "
+                "updated_at_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT (provider) DO UPDATE SET "
+                "owner = excluded.owner, reserved_per_minute = excluded.reserved_per_minute, "
+                "expires_at_ns = excluded.expires_at_ns, updated_at_ns = excluded.updated_at_ns",
+                [provider, owner, reserved_per_minute, now + int(ttl_seconds * 1_000_000_000), now],
+            )
+
+    def get_provider_reservation(self, provider: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT provider, owner, reserved_per_minute, expires_at_ns FROM provider_reservations "
+                "WHERE provider = ?",
+                [provider],
+            ).fetchone()
+        if row is None:
+            return None
+        if int(row[3]) <= _ns(now_utc()):
+            return None
+        return {"provider": row[0], "owner": row[1], "reserved_per_minute": float(row[2])}
+
+    # -- Monitoring (req 12) --------------------------------------------------
+    # One call that pulls together everything an operator/dashboard needs to
+    # see at a glance: provider quotas (cooldowns/reservations), task queue
+    # progress (a proxy for "how much backfill work is left"), recent write
+    # failures, and the database file's on-disk size (growth trend is for the
+    # caller to track over repeated calls -- this reports only a point value).
+
+    def monitoring_status(self, *, recent_failures_limit: int = 20) -> dict[str, Any]:
+        now = _ns(now_utc())
+        with self._lock:
+            task_counts = self._con.execute(
+                "SELECT provider, dataset, status, COUNT(*) FROM tasks GROUP BY provider, dataset, status"
+            ).fetchall()
+            cooldowns = self._con.execute(
+                "SELECT provider, cooldown_until_ns, reason FROM provider_cooldowns WHERE cooldown_until_ns > ?",
+                [now],
+            ).fetchall()
+            reservations = self._con.execute(
+                "SELECT provider, owner, reserved_per_minute FROM provider_reservations WHERE expires_at_ns > ?",
+                [now],
+            ).fetchall()
+            failures = self._con.execute(
+                "SELECT dataset, provider, source, error, started_at_ns FROM ingestion_runs "
+                "WHERE status = 'error' ORDER BY started_at_ns DESC LIMIT ?",
+                [recent_failures_limit],
+            ).fetchall()
+        db_bytes = self.config.path.stat().st_size if self.config.path.exists() else 0
+        return {
+            "database_bytes": db_bytes,
+            "task_counts": [
+                {"provider": p, "dataset": d, "status": s, "count": int(n)}
+                for p, d, s, n in task_counts
+            ],
+            "pending_work": sum(int(n) for _, _, s, n in task_counts if s in ("pending", "deferred")),
+            "provider_cooldowns": [
+                {"provider": p, "cooldown_until": pd.Timestamp(int(u), unit="ns", tz="UTC").isoformat(),
+                 "reason": r}
+                for p, u, r in cooldowns
+            ],
+            "provider_reservations": [
+                {"provider": p, "owner": o, "reserved_per_minute": float(r)} for p, o, r in reservations
+            ],
+            "recent_failures": [
+                {"dataset": ds, "provider": p, "source": src, "error": err,
+                 "started_at": pd.Timestamp(int(ts), unit="ns", tz="UTC").isoformat()}
+                for ds, p, src, err, ts in failures
+            ],
+        }
 
     def __enter__(self) -> "UnifiedMarketDataDB":
         return self

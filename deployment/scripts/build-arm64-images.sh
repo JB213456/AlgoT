@@ -195,12 +195,12 @@ if [[ "$BUILD_MODE" == cluster ]]; then
   kubectl label namespace "$BUILD_NS" pod-security.kubernetes.io/enforce=privileged --overwrite
   # Deny-by-default plus narrow allows (DNS, registry/package-mirror HTTPS),
   # same model as algot-data's own network-policies.yaml -- see
-  # kubernetes/build/network-policies.yaml for why this exists and
+  # kubernetes/image-build/network-policies.yaml for why this exists and
   # what it deliberately does not open up (req 11: isolate the build without
   # weakening algot-data's own isolation).
   echo "==> Applying network isolation to $BUILD_NS"
   sed "s/namespace: algot-build/namespace: $BUILD_NS/" \
-    "$REPO_ROOT/kubernetes/build/network-policies.yaml" | kubectl apply -f -
+    "$REPO_ROOT/kubernetes/image-build/network-policies.yaml" | kubectl apply -f -
   echo "==> Creating the in-cluster arm64 builder"
   docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
   docker buildx create \

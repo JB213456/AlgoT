@@ -158,6 +158,124 @@ def test_provider_cooldown_blocks_claims_until_it_expires(tmp_path):
         assert claimed_lse["id"] == task_id
 
 
+def test_provider_reservation_expires_after_ttl(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        assert db.get_provider_reservation("alpaca") is None
+        db.set_provider_reservation("alpaca", 200.0, owner="live-ingestion", ttl_seconds=60)
+        reservation = db.get_provider_reservation("alpaca")
+        assert reservation == {"provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 200.0}
+
+        # A short/expired TTL means the reservation is no longer honored --
+        # the crashed/unrenewed holder must not permanently starve backfill.
+        db.set_provider_reservation("alpaca", 200.0, owner="live-ingestion", ttl_seconds=-1)
+        assert db.get_provider_reservation("alpaca") is None
+
+
+def test_monitoring_status_aggregates_tasks_cooldowns_and_failures(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2024, 1, 2, tzinfo=timezone.utc)
+        done_id = db.enqueue_task("alpaca", "bars", "MSFT", start, end)
+        [claimed] = db.claim_tasks("w", lease_seconds=60, limit=1)
+        assert claimed["id"] == done_id
+        db.complete_task(done_id)
+        pending_id = db.enqueue_task("alpaca", "bars", "AAPL", start, end)
+
+        db.set_provider_cooldown("lse", datetime.now(timezone.utc) + pd.Timedelta(hours=1), reason="quota")
+        db.set_provider_reservation("alpaca", 200.0, owner="live-ingestion", ttl_seconds=60)
+
+        with pytest.raises(ValueError):
+            db.write(Dataset.BARS, [{"symbol": "AAPL"}], provider="alpaca", source="live")
+
+        status = db.monitoring_status()
+        assert status["database_bytes"] > 0
+        task_status_by_id = {t["id"]: t["status"] for t in db.list_tasks()}
+        assert task_status_by_id[pending_id] == "pending"
+        assert task_status_by_id[done_id] == "done"
+        assert status["pending_work"] == 1
+
+        assert status["provider_cooldowns"][0]["provider"] == "lse"
+        assert status["provider_reservations"][0] == {
+            "provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 200.0,
+        }
+        assert status["recent_failures"] and status["recent_failures"][0]["dataset"] == "bars"
+
+
+def _minute_bars(day: str, n: int = 60, close_start: float = 100.0) -> list[dict]:
+    base = pd.Timestamp(f"{day}T14:00:00Z")  # 09:00 America/New_York (EST), an hour boundary
+    return [
+        {
+            "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+            "timestamp": (base + pd.Timedelta(minutes=i)).isoformat(),
+            "open": close_start + i, "high": close_start + i + 0.5, "low": close_start + i - 0.5,
+            "close": close_start + i + 0.25, "volume": 100.0, "trade_count": 5, "vwap": close_start + i,
+        }
+        for i in range(n)
+    ]
+
+
+def test_aggregate_bars_builds_hourly_from_minute_bars(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        bars = _minute_bars("2024-01-02", n=60)  # exactly one full hour, 60/60 complete
+        db.write(Dataset.BARS, bars, provider="alpaca", source="backfill")
+
+        written = db.aggregate_bars("AAPL", "1Min", "1Hour",
+                                    datetime(2024, 1, 2, tzinfo=timezone.utc),
+                                    datetime(2024, 1, 3, tzinfo=timezone.utc))
+        assert written == 1
+        rows = db.read(Dataset.BARS, symbols=["AAPL"], providers=["aggregated_from_1Min"], dedup=None)
+        assert len(rows) == 1
+        row = rows.iloc[0]
+        assert row["source"] == "aggregated"
+        assert row["open"] == bars[0]["open"]
+        assert row["close"] == bars[-1]["close"]
+        assert row["high"] == max(b["high"] for b in bars)
+        assert row["low"] == min(b["low"] for b in bars)
+        assert row["volume"] == sum(b["volume"] for b in bars)
+
+
+def test_aggregate_bars_skips_incomplete_bucket(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        # Only 10 of the expected 60 one-minute bars for the hour -- well
+        # under the default 50% completeness threshold.
+        bars = _minute_bars("2024-01-02", n=10)
+        db.write(Dataset.BARS, bars, provider="alpaca", source="backfill")
+        written = db.aggregate_bars("AAPL", "1Min", "1Hour",
+                                    datetime(2024, 1, 2, tzinfo=timezone.utc),
+                                    datetime(2024, 1, 3, tzinfo=timezone.utc))
+        assert written == 0
+
+
+def test_aggregate_bars_never_outranks_a_real_provider_bar_at_read_time(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        bars = _minute_bars("2024-01-02", n=60, close_start=100.0)
+        db.write(Dataset.BARS, bars, provider="alpaca", source="backfill")
+        db.aggregate_bars("AAPL", "1Min", "1Hour",
+                          datetime(2024, 1, 2, tzinfo=timezone.utc), datetime(2024, 1, 3, tzinfo=timezone.utc))
+
+        real_hourly = {
+            "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Hour",
+            "timestamp": "2024-01-02T14:00:00Z", "open": 999.0, "high": 999.0, "low": 999.0,
+            "close": 999.0, "volume": 1.0, "trade_count": 1, "vwap": 999.0,
+        }
+        db.write(Dataset.BARS, [real_hourly], provider="alpaca", source="backfill")
+
+        # Canonical read (what every normal caller uses) must prefer the
+        # real provider's bar over the aggregated one at the same key.
+        result = db.read(Dataset.BARS, symbols=["AAPL"],
+                         start=datetime(2024, 1, 2, tzinfo=timezone.utc), end=datetime(2024, 1, 3, tzinfo=timezone.utc))
+        hourly_rows = result[result["timeframe"] == "1Hour"]
+        assert len(hourly_rows) == 1
+        assert hourly_rows.iloc[0]["close"] == 999.0
+
+
+def test_aggregate_bars_rejects_unsupported_target(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        with pytest.raises(ValueError):
+            db.aggregate_bars("AAPL", "1Min", "5Min", datetime(2024, 1, 1, tzinfo=timezone.utc),
+                              datetime(2024, 1, 2, tzinfo=timezone.utc))
+
+
 def test_invalid_write_does_not_change_observations(tmp_path):
     with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
         with pytest.raises(ValueError, match="missing required column"):

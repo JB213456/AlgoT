@@ -54,6 +54,20 @@ async def test_get_provider_cooldown_returns_none_when_absent():
 
 
 @pytest.mark.asyncio
+async def test_get_provider_reservation_returns_payload():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            mock.get("/v1/providers/alpaca/reservation").mock(return_value=Response(200, json={
+                "reservation": {"provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 150.0},
+            }))
+            reservation = await client.get_provider_reservation("alpaca")
+            assert reservation == {"provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 150.0}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_ingest_bar_posts_to_bars_endpoint():
     client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:
@@ -120,6 +134,41 @@ async def test_ingest_fundamental_profile_filters_numeric_fields():
             body = route.calls.last.request.content
             assert b"market_cap" in body
             assert b"\"name\"" not in body  # non-numeric fields are dropped, matching the DB adapter
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_ingest_earnings_labels_estimate_as_analyst_consensus():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/datasets/earnings/write").mock(
+                return_value=Response(200, json={"rows_written": 1}))
+            rec = FundamentalRecord(provider="alpaca", feed="estimates", symbol="AAPL",
+                                    as_of="2024-01-01T00:00:00Z", statement_type="earnings", period="2024-Q1",
+                                    fields_json=json.dumps({"eps_estimate": 1.5, "eps_actual": 1.6}))
+            await client.ingest_record(rec)
+            body = json.loads(route.calls.last.request.content)
+            assert body["records"][0]["estimate_type"] == "analyst_consensus"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_ingest_earnings_without_estimate_leaves_estimate_type_null():
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/datasets/earnings/write").mock(
+                return_value=Response(200, json={"rows_written": 1}))
+            # SEC EDGAR's earnings records: actuals only, no estimate.
+            rec = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="AAPL",
+                                    as_of="2024-01-01T00:00:00Z", statement_type="earnings", period="2024-Q1",
+                                    fields_json=json.dumps({"eps_actual": 1.6}))
+            await client.ingest_record(rec)
+            body = json.loads(route.calls.last.request.content)
+            assert body["records"][0]["estimate_type"] is None
     finally:
         await client.close()
 

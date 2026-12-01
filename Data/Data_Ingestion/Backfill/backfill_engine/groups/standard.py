@@ -14,6 +14,18 @@ symbol: a subprocess-per-symbol driver pays a fresh interpreter start,
 SQLite init, and HTTP client per invocation; actual request concurrency is
 still bounded by each Provider's own rate limiter regardless of
 SYMBOL_CONCURRENCY.
+
+Bars phases honor each symbol's REFERENCE.preferred_provider (req 4/5): when
+set and configured, only that provider is queried for bars instead of both
+Alpaca and LSE unconditionally fetching the same history every run -- the
+seed data defaults this to "alpaca" for the whole standard group (all
+equity/ETF/crypto), which is a quota-reduction default, not a verified
+entitlement/feed check against the live Alpaca account (see req 4's own
+text: "Verify available feeds and corporate-action entitlements"), so treat
+it as provisional until that live check has actually run. Fundamentals and
+corporate actions are unaffected -- LSE's company-profile fundamentals and
+corporate-action data differ in kind from Alpaca/SEC EDGAR's, not just in
+provider, so both still run there.
 """
 from __future__ import annotations
 
@@ -39,7 +51,8 @@ EQUITY_ETF_CLASSES = {"equity", "etf"}
 
 async def run_phase(engine: BackfillEngine, title: str, symbols: list[str], dataset: str,
                      resolutions: list[str] | None = None, start: str | None = None,
-                     end: str | None = None, providers: list[str] | None = None) -> list[str]:
+                     end: str | None = None, providers: list[str] | None = None,
+                     preferred_providers: dict[str, str] | None = None) -> list[str]:
     print("\n" + "=" * 80)
     print(title)
     print("=" * 80)
@@ -48,11 +61,23 @@ async def run_phase(engine: BackfillEngine, title: str, symbols: list[str], data
     failed: list[str] = []
     completed = 0
 
+    def _providers_for(symbol: str) -> list[str]:
+        candidates = providers or ALL_PROVIDERS
+        # Only narrowed for bars: a symbol's preference is about which
+        # provider supplies its price history, not its fundamentals/corp
+        # actions, which come from provider-specific data, not a choice.
+        if dataset != "bars" or not preferred_providers:
+            return candidates
+        preferred = preferred_providers.get(symbol)
+        if preferred and preferred in candidates and preferred in engine.providers:
+            return [preferred]
+        return candidates
+
     async def _one(symbol: str) -> None:
         nonlocal completed
         async with sem:
             try:
-                stats = await engine.run(symbol, providers or ALL_PROVIDERS, [dataset],
+                stats = await engine.run(symbol, _providers_for(symbol), [dataset],
                                           start or EARLIEST_DEFAULT_START, end or TODAY, resolutions)
                 if stats and all(s.error for s in stats):
                     failed.append(symbol)
@@ -83,6 +108,7 @@ async def run() -> dict:
 
     symbols = [row["symbol"] for row in rows]
     equity_etf_symbols = [row["symbol"] for row in rows if row.get("asset_class") in EQUITY_ETF_CLASSES]
+    preferred_providers = {row["symbol"]: row["preferred_provider"] for row in rows if row.get("preferred_provider")}
     if not symbols:
         print("STANDARD group: no active symbols in the registry; nothing to do.")
         return {"group": "standard", "symbols": 0, "failures": []}
@@ -102,16 +128,18 @@ async def run() -> dict:
         # it doesn't support).
         fundamentals_providers = ALL_PROVIDERS + (["sec_edgar"] if settings.sec_edgar_enabled else [])
 
-        failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"])
+        failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"],
+                                     preferred_providers=preferred_providers)
         failures += await run_phase(engine, "PHASE 2: Fundamentals (equity/ETF)",
                                      equity_etf_symbols, "fundamentals", providers=fundamentals_providers)
         failures += await run_phase(engine, "PHASE 3: Corporate Actions (equity/ETF)",
                                      equity_etf_symbols, "corporate_actions")
         failures += await run_phase(engine, f"PHASE 4: Hourly Bars, 5yr ({FIVE_YEARS_AGO} -> {TODAY})",
-                                     symbols, "bars", resolutions=["1hour"], start=FIVE_YEARS_AGO, end=TODAY)
+                                     symbols, "bars", resolutions=["1hour"], start=FIVE_YEARS_AGO, end=TODAY,
+                                     preferred_providers=preferred_providers)
         failures += await run_phase(engine, f"PHASE 5: Intraday Bars (15/5/1-min), 2yr ({TWO_YEARS_AGO} -> {TODAY})",
                                      symbols, "bars", resolutions=["15min", "5min", "1min"],
-                                     start=TWO_YEARS_AGO, end=TODAY)
+                                     start=TWO_YEARS_AGO, end=TODAY, preferred_providers=preferred_providers)
     finally:
         await engine.close()
 

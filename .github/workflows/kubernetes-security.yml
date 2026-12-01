@@ -203,11 +203,15 @@ jobs:
           #
           # Storage and the OCI-specific objects are excluded: the CSI
           # driver and the volume OCID do not exist on a kind cluster, so a
-          # failure there would say nothing about Pod Security.
+          # failure there would say nothing about Pod Security. The build
+          # namespace's NetworkPolicies are excluded too: they target
+          # algot-build, which this job never creates (they're applied
+          # directly by build-arm64-images.sh, not this deploy path), and
+          # NetworkPolicy isn't subject to Pod Security Admission anyway.
           status=0
           for f in /tmp/rendered-k8s/*; do
             case "$(basename "$f")" in
-              namespaces_*|features_namespace.yaml|database_storage.yaml) continue ;;
+              namespaces_*|features_namespace.yaml|database_storage.yaml|image-build_network-policies.yaml) continue ;;
             esac
             echo "== $(basename "$f")"
 

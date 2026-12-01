@@ -1,4 +1,6 @@
 """HTTP contract checks for the task queue / provider cooldown endpoints."""
+from datetime import datetime, timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -54,6 +56,56 @@ def test_provider_cooldown_round_trip_blocks_claims(client):
     claimed = client.post("/v1/tasks/claim",
                           json={"worker_id": "w1", "lease_seconds": 60, "providers": ["lse"]}).json()["tasks"]
     assert len(claimed) == 1
+
+
+def test_provider_reservation_round_trip_and_expiry(client):
+    assert client.get("/v1/providers/alpaca/reservation").json()["reservation"] is None
+    client.post("/v1/providers/alpaca/reservation",
+                json={"owner": "live-ingestion", "reserved_per_minute": 200, "ttl_seconds": 60})
+    reservation = client.get("/v1/providers/alpaca/reservation").json()["reservation"]
+    assert reservation == {"provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 200.0}
+
+    client.post("/v1/providers/alpaca/reservation",
+                json={"owner": "live-ingestion", "reserved_per_minute": 200, "ttl_seconds": -1})
+    assert client.get("/v1/providers/alpaca/reservation").json()["reservation"] is None
+
+
+def test_monitoring_status_endpoint_reports_task_and_cooldown_state(client):
+    client.post("/v1/tasks", json={
+        "provider": "alpaca", "dataset": "bars", "symbol": "AAPL",
+        "start": "2024-01-01T00:00:00Z", "end": "2024-01-02T00:00:00Z",
+    })
+    client.post("/v1/providers/lse/cooldown", json={"until": "2099-01-01T00:00:00Z", "reason": "quota"})
+    status = client.get("/v1/monitoring/status").json()
+    assert status["pending_work"] == 1
+    assert status["provider_cooldowns"][0]["provider"] == "lse"
+    assert "database_bytes" in status
+
+
+def test_aggregate_bars_endpoint_derives_hourly_bars(client):
+    base = "2024-01-02T14:00:00Z"
+    bars = [
+        {"symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+         "timestamp": (datetime.fromisoformat(base) + timedelta(minutes=i)).isoformat(),
+         "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.25, "volume": 10.0,
+         "trade_count": 1, "vwap": 100.0}
+        for i in range(60)
+    ]
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill", "records": bars})
+
+    response = client.post("/v1/datasets/bars/aggregate", json={
+        "symbol": "AAPL", "from_timeframe": "1Min", "to_timeframe": "1Hour",
+        "start": "2024-01-02T00:00:00Z", "end": "2024-01-03T00:00:00Z",
+    })
+    assert response.json() == {"rows_written": 1}
+
+
+def test_aggregate_bars_endpoint_rejects_unsupported_target(client):
+    response = client.post("/v1/datasets/bars/aggregate", json={
+        "symbol": "AAPL", "from_timeframe": "1Min", "to_timeframe": "5Min",
+        "start": "2024-01-02T00:00:00Z", "end": "2024-01-03T00:00:00Z",
+    })
+    assert response.status_code == 400
 
 
 def test_requires_api_key(client):

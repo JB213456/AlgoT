@@ -7,11 +7,28 @@ import time
 
 class TokenBucket:
     def __init__(self, rate_per_minute: int, burst: int | None = None) -> None:
+        self.base_rate_per_minute = rate_per_minute
         self.capacity = burst if burst is not None else max(1, rate_per_minute)
         self.tokens = float(self.capacity)
         self.refill_per_second = rate_per_minute / 60.0
         self._last = time.monotonic()
         self._lock = asyncio.Lock()
+
+    async def adjust_capacity(self, rate_per_minute: float) -> None:
+        """Shrink or restore this bucket's effective rate at runtime.
+
+        Used to yield headroom to a higher-priority concurrent consumer of
+        the same provider's account-wide quota (see req 13 -- live ingestion
+        reserves capacity for itself; backfill's bucket is squeezed down to
+        whatever's left instead of both independently assuming they own the
+        whole per-minute limit). Never goes below 1/minute, so backfill is
+        slowed, not starved.
+        """
+        async with self._lock:
+            new_rate = max(1.0, rate_per_minute)
+            self.capacity = new_rate
+            self.tokens = min(self.tokens, self.capacity)
+            self.refill_per_second = new_rate / 60.0
 
     async def acquire(self, n: float = 1.0) -> None:
         async with self._lock:

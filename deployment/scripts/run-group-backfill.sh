@@ -9,6 +9,7 @@
 #   run-group-backfill.sh standard         # Alpaca+LSE equities/ETFs/crypto
 #   run-group-backfill.sh lse-spot         # LSE-only spot FX/commodity/VIX
 #   run-group-backfill.sh lse-yield        # LSE-only Treasury yields
+#   run-group-backfill.sh sec-edgar        # SEC EDGAR-only fundamentals (equities/ETFs)
 #   run-group-backfill.sh full             # every group, one after another
 #   run-group-backfill.sh seed-registry    # (re)seed the symbol registry
 #
@@ -31,10 +32,11 @@ case "$GROUP" in
   standard)       COMMAND=market-backfill-standard ;;
   lse-spot)       COMMAND=market-backfill-lse-spot ;;
   lse-yield)      COMMAND=market-backfill-lse-yield ;;
+  sec-edgar)      COMMAND=market-backfill-sec-edgar ;;
   full)           COMMAND=market-backfill-full ;;
   seed-registry)  COMMAND=market-backfill-seed-registry ;;
   *)
-    echo "Usage: $0 standard|lse-spot|lse-yield|full|seed-registry" >&2
+    echo "Usage: $0 standard|lse-spot|lse-yield|sec-edgar|full|seed-registry" >&2
     exit 2
     ;;
 esac
