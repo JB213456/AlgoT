@@ -6,10 +6,10 @@ WORKDIR /app
 # to deb.debian.org on 443 succeeds, the same IP on 80 times out) -- so
 # rewrite to https:// first, covering either the classic sources.list or the
 # deb822 sources.list.d/*.sources layout, whichever this base image ships.
-RUN find /etc/apt -name '*.list' -o -name '*.sources' | xargs -r sed -i \
+RUN find /etc/apt \( -name '*.list' -o -name '*.sources' \) -exec sed -i \
         -e 's|http://deb.debian.org|https://deb.debian.org|g' \
         -e 's|http://security.debian.org|https://security.debian.org|g' \
-        -e 's|http://snapshot.debian.org|https://snapshot.debian.org|g' \
+        -e 's|http://snapshot.debian.org|https://snapshot.debian.org|g' {} + \
     && apt-get update && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock ./
