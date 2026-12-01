@@ -130,10 +130,15 @@ authenticated catalogue and computation, history, observed-surface missing
 coverage, Prometheus metrics, ClusterIP DNS, and invalid-future-request checks.
 AAPL and SPY current-day requests produced non-null returns, beta, realized
 volatility and relative volume from the Oracle market database. A two-symbol
-request took 0.579 seconds on its first call and 0.003 seconds when cached.
+request took 0.494 seconds on the new image's first call and 0.005 seconds
+when cached. A bounded native ARM64 calculation of 63 definitions across 100
+symbols and 380 daily bars took 2.354 seconds with 104 MiB peak process RSS.
 Historical AAPL requests before its reference record returned null with
 `no active point-in-time reference row`; historical reference coverage is
-required before those dates can yield survivorship-safe features. The deployed
+required before those dates can yield survivorship-safe features. The Oracle
+database currently has AAPL and SPY reference rows from 30 November 2026;
+its current seed data cannot establish earlier membership without guessing.
+The deployed
 pod was Ready with zero restarts. The cluster Metrics API was unavailable, so
 live CPU and memory usage could not be read with `kubectl top`.
 
@@ -153,4 +158,7 @@ Ruff, Actionlint, manifest policy validation, and an AMD64 Docker build/import
 smoke test passed; the authenticated catalogue returned HTTP 200 from a local
 container. The ARM64 image was later built and smoke-tested under emulation,
 scanned with zero fixable high or critical findings, signed, attested and
-deployed by immutable digest. Native ARM64 CI has not run in this workspace.
+deployed by immutable digest. The [Feature Engineering GitHub Actions run](https://github.com/JB213456/AlgoT/actions/runs/46683435768)
+passed all seven jobs, including native ARM64 build/import, shared CI, security,
+container scan, performance and quality gate. The deployed CI-validated digest
+is `sha256:c5f75aef0af7bf10c87a2ebd25906ac213f31c166f21828995f681041d422154`.

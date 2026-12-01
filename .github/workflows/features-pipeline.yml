@@ -1,25 +1,5 @@
 name: Feature Engineering pipeline
 on:
-  push:
-    branches: [feature-engineering-validation]
-    paths:
-      - Core/Feature_Engineering/**
-      - .github/workflows/features-pipeline.yml
-      - .github/workflows/reusable-ci.yml
-      - .github/workflows/reusable-security.yml
-      - .github/workflows/reusable-docker-build.yml
-      - .github/workflows/reusable-container-security.yml
-      - .github/workflows/reusable-performance.yml
-  pull_request:
-    branches: [ci/oci-terraform-kubernetes-integration]
-    paths:
-      - Core/Feature_Engineering/**
-      - .github/workflows/features-pipeline.yml
-      - .github/workflows/reusable-ci.yml
-      - .github/workflows/reusable-security.yml
-      - .github/workflows/reusable-docker-build.yml
-      - .github/workflows/reusable-container-security.yml
-      - .github/workflows/reusable-performance.yml
   workflow_dispatch:
   workflow_call:
 permissions:
