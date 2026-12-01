@@ -184,6 +184,21 @@ image.
 
 ## Working rules
 
+### Ship fixes, don't just describe them
+When a bug is found and fixed in code that is already running (a live
+Deployment, an in-flight Job), "fixed" is not done until it's deployed and
+any already-running instance of the broken behavior is actually replaced:
+- Rebuild and deploy the affected image(s) right away, not as a follow-up.
+- A fix deployed to a Deployment does **not** retroactively apply to an
+  already-running Job — Jobs keep whatever image they started with. If a
+  Job is actively exhibiting the bug (e.g. stuck in a multi-hour retry), kill
+  it and restart it with the fixed image rather than leaving it to run out
+  the old, broken behavior.
+- Killing/restarting a running Job is a destructive action and needs the
+  user's go-ahead first (per this repo's shared-cluster rule above) — ask,
+  don't silently let a known-broken run continue on the assumption that
+  "the fix is deployed" already covers it.
+
 ### Image builds / deploys
 Once an image is fully built and deployed to Oracle (OCI/OKE), clean up:
 - Locally: remove the build's own leftovers (buildx builder, temp build
