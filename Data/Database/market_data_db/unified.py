@@ -453,7 +453,7 @@ class UnifiedMarketDataDB:
         return {"duplicate_keys": int(totals[0]), "duplicate_rows": int(totals[1]),
                 "sample": sample.to_dict(orient="records")}
 
-    def remove_duplicate_observations(self, dataset: Dataset | str) -> int:
+    def remove_duplicate_observations(self, dataset: Dataset | str, symbol: str | None = None) -> int:
         """Permanently delete exact duplicate rows (identical across every
         stored column, not just the primary key) from a dataset table,
         keeping the lowest _observation_id of each group.
@@ -467,18 +467,54 @@ class UnifiedMarketDataDB:
         those must survive this cleanup unchanged. This exists to clean up
         bloat accumulated by re-run/retried batches before write()'s
         idempotency check existed; new writes no longer create these.
+
+        `symbol`, when given, scopes the GROUP BY to one symbol's rows via a
+        WHERE filter evaluated before grouping -- bounds memory to that
+        symbol's subset instead of materializing a GROUP BY over the whole
+        table at once, which OOM'd DuckDB's configured memory_limit on a
+        multi-million-row dataset (quotes) in practice. See
+        remove_duplicate_observations_all_symbols for the whole-dataset,
+        memory-safe version that loops over this per symbol.
         """
         ds = Dataset(dataset)
         spec = get_spec(ds)
         table = f"observations_{ds.value}"
         cols = ", ".join(f'"{n}"' for n in spec.schema.names)
+        scope = ""
+        params: list[Any] = []
+        if symbol is not None:
+            if spec.symbol_col is None:
+                raise ValueError(f"{ds.value} has no symbol column")
+            scope = f'"{spec.symbol_col}" = ? AND '
+            params = [symbol]
         with self._lock:
             deleted = self._con.execute(
-                f"DELETE FROM {table} WHERE _observation_id NOT IN "
-                f"(SELECT MIN(_observation_id) FROM {table} GROUP BY {cols}) "
-                "RETURNING _observation_id"
+                f"DELETE FROM {table} WHERE {scope}_observation_id NOT IN "
+                f"(SELECT MIN(_observation_id) FROM {table} WHERE {scope}TRUE GROUP BY {cols}) "
+                "RETURNING _observation_id",
+                params + params,
             ).fetchall()
         return len(deleted)
+
+    def remove_duplicate_observations_all_symbols(self, dataset: Dataset | str) -> int:
+        """Memory-safe whole-dataset duplicate cleanup: processes one symbol
+        at a time (see remove_duplicate_observations) instead of GROUPing BY
+        over every row in the table in a single query. Also releases the
+        write lock between symbols, so a long cleanup run doesn't starve
+        concurrent backfill/live writers for its whole duration.
+        """
+        ds = Dataset(dataset)
+        spec = get_spec(ds)
+        if spec.symbol_col is None:
+            return self.remove_duplicate_observations(ds)
+        with self._lock:
+            symbols = [row[0] for row in self._con.execute(
+                f'SELECT DISTINCT "{spec.symbol_col}" FROM observations_{ds.value}'
+            ).fetchall()]
+        total = 0
+        for symbol in symbols:
+            total += self.remove_duplicate_observations(ds, symbol=symbol)
+        return total
 
     def recompute_coverage(self, dataset: Dataset | str) -> int:
         """Rebuild this dataset's `coverage` rows directly from its

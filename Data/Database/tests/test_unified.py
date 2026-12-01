@@ -313,6 +313,51 @@ def test_remove_duplicate_observations_keeps_corrections_and_distinct_rows(tmp_p
         assert sorted(db.read(Dataset.BARS, symbols=["AAPL"])["close"].tolist()) == [50.0, 105.0]
 
 
+def test_remove_duplicate_observations_scoped_to_one_symbol(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        aapl = _bar(100.0)
+        msft = {**_bar(200.0), "symbol": "MSFT"}
+        db.write(Dataset.BARS, [aapl, msft], provider="alpaca", source="backfill")
+        for row in (aapl, msft):
+            db._con.execute(
+                "INSERT INTO observations_bars (symbol, asset_class, timeframe, timestamp, open, high, low, "
+                'close, volume, trade_count, vwap, provider, source, ingested_at, raw) '
+                "SELECT symbol, asset_class, timeframe, timestamp, open, high, low, close, volume, "
+                "trade_count, vwap, provider, source, ingested_at, raw FROM observations_bars "
+                "WHERE symbol = ?", [row["symbol"]],
+            )
+        assert db.row_count(Dataset.BARS, dedup=None) == 4
+
+        removed = db.remove_duplicate_observations(Dataset.BARS, symbol="AAPL")
+        assert removed == 1
+        # MSFT's duplicate is untouched -- the symbol filter really scopes it.
+        assert db.row_count(Dataset.BARS, dedup=None) == 3
+
+        removed_msft = db.remove_duplicate_observations(Dataset.BARS, symbol="MSFT")
+        assert removed_msft == 1
+        assert db.row_count(Dataset.BARS, dedup=None) == 2
+
+
+def test_remove_duplicate_observations_all_symbols_covers_every_symbol(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        aapl = _bar(100.0)
+        msft = {**_bar(200.0), "symbol": "MSFT"}
+        db.write(Dataset.BARS, [aapl, msft], provider="alpaca", source="backfill")
+        for row in (aapl, msft):
+            db._con.execute(
+                "INSERT INTO observations_bars (symbol, asset_class, timeframe, timestamp, open, high, low, "
+                'close, volume, trade_count, vwap, provider, source, ingested_at, raw) '
+                "SELECT symbol, asset_class, timeframe, timestamp, open, high, low, close, volume, "
+                "trade_count, vwap, provider, source, ingested_at, raw FROM observations_bars "
+                "WHERE symbol = ?", [row["symbol"]],
+            )
+        assert db.row_count(Dataset.BARS, dedup=None) == 4
+
+        removed = db.remove_duplicate_observations_all_symbols(Dataset.BARS)
+        assert removed == 2
+        assert db.row_count(Dataset.BARS, dedup=None) == 2
+
+
 def test_recompute_coverage_matches_table_after_dedup(tmp_path):
     with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
         bar = _bar(100.0)

@@ -166,10 +166,19 @@ def duplicates(dataset: str, db: UnifiedMarketDataDB = Depends(get_db),
 
 
 @app.post("/v1/datasets/{dataset}/integrity/deduplicate")
-def deduplicate(dataset: str, db: UnifiedMarketDataDB = Depends(get_db),
+def deduplicate(dataset: str, symbol: str | None = None, db: UnifiedMarketDataDB = Depends(get_db),
                 _: str = Depends(require_api_key)):
     ds = _dataset(dataset)
-    rows_removed = db.remove_duplicate_observations(ds)
+    if symbol is not None:
+        try:
+            rows_removed = db.remove_duplicate_observations(ds, symbol=symbol)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        # Memory-safe default: one symbol's rows at a time, not a GROUP BY
+        # over the whole table (that OOM'd DuckDB's memory_limit on a
+        # multi-million-row dataset in practice).
+        rows_removed = db.remove_duplicate_observations_all_symbols(ds)
     coverage_rows = db.recompute_coverage(ds)
     return {"dataset": dataset, "rows_removed": rows_removed, "coverage_rows_rebuilt": coverage_rows}
 
