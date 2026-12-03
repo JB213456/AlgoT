@@ -25,8 +25,11 @@ metadata:
 spec:
   backoffLimit: 2
   # Historical downloads are resumable, but a run must not hang forever
-  # holding provider quota.
-  activeDeadlineSeconds: 21600
+  # holding provider quota. 6h was too tight for a full standard-group
+  # bars run even with sane provider behavior: hourly (Phase 4) + intraday
+  # (Phase 5) across 132 symbols, serialized to 1 concurrent request per
+  # provider, runs considerably longer than that in practice.
+  activeDeadlineSeconds: 172800
   ttlSecondsAfterFinished: 86400
   template:
     metadata:
