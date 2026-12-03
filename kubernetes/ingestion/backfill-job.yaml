@@ -132,6 +132,13 @@ spec:
               value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
             - name: BACKFILL_DB_PATH
               value: /data/backfill_coverage/market_data.sqlite3
+            # Without this, the provider's default cache dir resolves under
+            # site-packages inside the read-only image layer -- it silently
+            # fails to persist (caught, logged, not fatal) but defeats the
+            # whole point of caching the ticker->CIK map across this
+            # short-lived pod's runs.
+            - name: SEC_EDGAR_CACHE_DIR
+              value: /data/backfill_coverage/sec_edgar_cache
             - name: DONE_MARKER
               value: /data/backfill_coverage/.backfill-complete
             - name: LOG_LEVEL
