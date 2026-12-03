@@ -150,6 +150,14 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             pa.field("fiscal_year", pa.int32(), nullable=False),
             pa.field("fiscal_period", pa.string(), nullable=False),  # Q1/Q2/Q3/Q4/FY
             pa.field("period_end_date", pa.date32(), nullable=True),
+            # Part of the key too, alongside period_end_date: a duration
+            # (flow) concept -- revenue, COGS, cash flow -- can have a
+            # quarterly figure and the full fiscal year's figure share the
+            # same end date (the quarter that closes the year), differing
+            # only in how far back the period starts. Instant (balance
+            # sheet) concepts have no start at all, so this is null for
+            # those -- period_end_date alone already disambiguates them.
+            pa.field("period_start_date", pa.date32(), nullable=True),
             pa.field("filed_date", pa.date32(), nullable=True),
             pa.field("line_item", pa.string(), nullable=False),
             pa.field("value", pa.float64(), nullable=True),
@@ -157,15 +165,17 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             # timestamp column required by DatasetSpec contract; mirrors filed/period end
             pa.field("timestamp", UTC_TS, nullable=False),
         ]),
-        # period_end_date is part of the key, not just metadata: EDGAR's own
-        # fy/fp/filed label is the *filing's* principal period, but one
-        # filing reports multiple distinct periods' figures (a 10-K's
-        # current year-end plus its prior-year comparative) under that same
-        # label -- only each point's own period end actually distinguishes
-        # them, so omitting it here silently collided two different values
-        # under one key. See providers/sec_edgar.py's module docstring.
+        # period_end_date/period_start_date are part of the key, not just
+        # metadata: EDGAR's own fy/fp/filed label is the *filing's*
+        # principal period, but one filing reports multiple distinct
+        # periods' figures (a 10-K's current year-end plus its prior-year
+        # comparative, or a quarter and the fiscal year it closes) under
+        # that same label -- only each point's own start/end actually
+        # distinguishes them, so omitting them here silently collided
+        # different values under one key. See providers/sec_edgar.py's
+        # module docstring.
         primary_key=("symbol", "statement_type", "fiscal_year", "fiscal_period", "period_end_date",
-                     "line_item", "provider"),
+                     "period_start_date", "line_item", "provider"),
         time_col="timestamp",
         symbol_col="symbol",
     ),
@@ -209,9 +219,10 @@ _SPECS: dict[Dataset, DatasetSpec] = {
             # same fy/fp/filed label, and only the point's own period end
             # tells them apart. See providers/sec_edgar.py's module docstring.
             pa.field("period_end_date", pa.date32(), nullable=True),
+            pa.field("period_start_date", pa.date32(), nullable=True),
             pa.field("timestamp", UTC_TS, nullable=False),  # report date, midnight UTC
         ]),
-        primary_key=("symbol", "fiscal_year", "fiscal_period", "period_end_date", "provider"),
+        primary_key=("symbol", "fiscal_year", "fiscal_period", "period_end_date", "period_start_date", "provider"),
         time_col="timestamp",
         symbol_col="symbol",
     ),

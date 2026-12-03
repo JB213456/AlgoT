@@ -394,7 +394,8 @@ def test_financial_statements_distinguishes_comparative_periods_in_one_filing(tm
         filed = "2011-02-25T00:00:00Z"
         current = {
             "symbol": "AMGN", "statement_type": "balance_sheet", "fiscal_year": 2010,
-            "fiscal_period": "FY", "period_end_date": "2010-12-31", "filed_date": "2011-02-25",
+            "fiscal_period": "FY", "period_end_date": "2010-12-31", "period_start_date": None,
+            "filed_date": "2011-02-25",
             "line_item": "AccountsPayableCurrent", "value": 716000000.0, "currency": "USD",
             "timestamp": filed,
         }
@@ -410,6 +411,30 @@ def test_financial_statements_distinguishes_comparative_periods_in_one_filing(tm
         # writes must not have regressed just because the key grew wider).
         assert db.write(Dataset.FINANCIAL_STATEMENTS, [current, prior],
                         provider="sec_edgar", source="backfill") == 0
+
+
+def test_financial_statements_distinguishes_quarter_from_year_sharing_an_end_date(tmp_path):
+    """A quarterly duration figure and the full fiscal year's figure can
+    share the same period_end_date (the quarter that closes the year) --
+    only period_start_date (not part of the AMGN-style fix alone)
+    distinguishes them.
+    """
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        base = {
+            "symbol": "COST", "statement_type": "income_statement", "fiscal_year": 2018,
+            "fiscal_period": "FY", "period_end_date": "2017-09-03", "filed_date": "2018-10-26",
+            "line_item": "CostOfGoodsAndServicesSold", "currency": "USD",
+            "timestamp": "2018-10-26T00:00:00Z",
+        }
+        quarter = {**base, "period_start_date": "2017-07-01", "value": 36697000000.0}
+        year = {**base, "period_start_date": "2016-08-28", "value": 111882000000.0}
+        db.write(Dataset.FINANCIAL_STATEMENTS, [quarter, year], provider="sec_edgar", source="backfill")
+
+        rows = db.read(Dataset.FINANCIAL_STATEMENTS, symbols=["COST"], dedup=None)
+        assert len(rows) == 2
+        assert (rows["period_end_date"].astype(str) == "2017-09-03").all()
+        by_period_start = dict(zip(rows["period_start_date"].astype(str), rows["value"]))
+        assert by_period_start == {"2017-07-01": 36697000000.0, "2016-08-28": 111882000000.0}
 
 
 def test_delete_provider_observations_only_touches_that_provider(tmp_path):

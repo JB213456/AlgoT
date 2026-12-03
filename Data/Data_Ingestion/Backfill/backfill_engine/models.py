@@ -117,6 +117,14 @@ class FundamentalRecord:
     # 10-K reports both its own year-end and the prior year's comparative
     # figure under the same fy/fp/filed label; only `end` tells them apart).
     period_end: str | None = None
+    # The data point's own period-START date (XBRL's "start"), for duration
+    # (flow) concepts like revenue or COGS. `period_end` alone is not enough
+    # to identify one of these: a single quarter's and the full fiscal
+    # year's figure for the same line item can share the same end date (the
+    # quarter that closes the year), differing only in how far back their
+    # duration starts. Instant (balance-sheet) concepts have no "start" at
+    # all, so this is None for those.
+    period_start: str | None = None
 
 
 @dataclass(frozen=True)

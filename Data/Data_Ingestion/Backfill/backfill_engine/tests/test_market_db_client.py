@@ -201,6 +201,35 @@ async def test_ingest_financial_statements_distinguishes_comparative_periods():
 
 
 @pytest.mark.asyncio
+async def test_ingest_financial_statements_distinguishes_quarter_from_year_sharing_an_end_date():
+    """Regression for the COST finding: a quarterly duration figure and the
+    full fiscal year's figure can share the same period_end (the quarter
+    that closes the year) -- period_start is what tells them apart.
+    """
+    client = MarketDBClient("http://market-data-db-unified:8001", "secret")
+    try:
+        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
+            route = mock.post("/v1/datasets/financial_statements/write").mock(
+                return_value=Response(200, json={"rows_written": 1}))
+            quarter = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="COST",
+                                        as_of="2018-10-26T00:00:00Z", statement_type="income_statement",
+                                        period="2018-FY", fields_json=json.dumps({"CostOfGoodsAndServicesSold": 36697000000}),
+                                        period_end="2017-09-03", period_start="2017-07-01")
+            year = FundamentalRecord(provider="sec_edgar", feed="xbrl/companyfacts", symbol="COST",
+                                     as_of="2018-10-26T00:00:00Z", statement_type="income_statement",
+                                     period="2018-FY", fields_json=json.dumps({"CostOfGoodsAndServicesSold": 111882000000}),
+                                     period_end="2017-09-03", period_start="2016-08-28")
+            await client.ingest_record(quarter)
+            await client.ingest_record(year)
+            bodies = [json.loads(call.request.content) for call in route.calls]
+            by_start = {body["records"][0]["period_start_date"]: body["records"][0]["value"] for body in bodies}
+            assert by_start == {"2017-07-01": 36697000000, "2016-08-28": 111882000000}
+            assert all(body["records"][0]["period_end_date"] == "2017-09-03" for body in bodies)
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_ingest_earnings_without_estimate_leaves_estimate_type_null():
     client = MarketDBClient("http://market-data-db-unified:8001", "secret")
     try:

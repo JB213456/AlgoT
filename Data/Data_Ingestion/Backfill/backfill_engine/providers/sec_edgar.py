@@ -18,9 +18,14 @@ principally covers, not which period a specific data *point* covers: a
 10-K's balance sheet reports both its own year-end and the prior year's
 comparative figure, and both points carry the SAME fy/fp/filed from that
 one filing -- only each point's own `end` date actually distinguishes them.
-Treating fy/fp/filed as a point's identity (as an earlier version of this
-file did) silently collides two different numbers under one key; `end` is
-threaded through as FundamentalRecord.period_end specifically so the
+For duration (flow) concepts (revenue, COGS, cash flow -- anything that
+isn't an instant balance-sheet value), `end` alone still isn't enough: a
+single quarter's figure and the full fiscal year's figure can share the
+exact same `end` (the quarter that closes the year), differing only in how
+far back their `start` reaches. Treating fy/fp/filed as a point's identity
+(as an earlier version of this file did) silently collides different
+numbers under one key; `end`/`start` are threaded through as
+FundamentalRecord.period_end/period_start specifically so the
 database's primary key can tell them apart (see schema.py's
 financial_statements/earnings `period_end_date`).
 
@@ -219,6 +224,7 @@ class SECEdgarProvider(Provider):
                     val = point.get("val")
                     filed = point.get("filed")
                     period_end = point.get("end")
+                    period_start = point.get("start")
                     fy, fp = point.get("fy"), point.get("fp")
                     if val is None or not filed or not fy or not fp:
                         continue
@@ -250,7 +256,7 @@ class SECEdgarProvider(Provider):
                     page.append(FundamentalRecord(
                         provider=self.name, feed="xbrl/companyfacts", symbol=symbol, as_of=filed,
                         statement_type=category, period=period, fields_json=json.dumps(fields),
-                        period_end=period_end,
+                        period_end=period_end, period_start=period_start,
                     ))
                     if len(page) >= 2000:
                         yield page

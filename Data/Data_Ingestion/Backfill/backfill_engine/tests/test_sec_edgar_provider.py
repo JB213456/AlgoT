@@ -34,6 +34,23 @@ COMPANY_FACTS = {
                     ],
                 },
             },
+            "Revenues": {
+                "label": "Revenues",
+                "units": {
+                    "USD": [
+                        # Real EDGAR shape (observed on COST/CostOfGoodsAndServicesSold):
+                        # a quarterly figure and the full fiscal year figure share the
+                        # SAME end date (the quarter that closes the year) -- only
+                        # "start" tells a 3-month duration apart from a 12-month one.
+                        {"start": "2023-07-01", "end": "2023-09-30", "val": 25000000000,
+                         "accn": "0000320193-23-000106", "fy": 2023, "fp": "FY",
+                         "form": "10-K", "filed": "2023-11-03"},
+                        {"start": "2022-10-01", "end": "2023-09-30", "val": 383285000000,
+                         "accn": "0000320193-23-000106", "fy": 2023, "fp": "FY",
+                         "form": "10-K", "filed": "2023-11-03"},
+                    ],
+                },
+            },
             "EarningsPerShareBasic": {
                 "label": "EPS",
                 "units": {
@@ -89,6 +106,17 @@ async def test_fetch_fundamentals_classifies_and_parses_facts(tmp_path):
                 assert r.as_of == "2023-11-03"
                 assert r.period == "2023-FY"
 
+            income_statement = [r for r in pages if r.statement_type == "income_statement"]
+            # Both Revenues points share end=2023-09-30 -- only period_start
+            # (the quarter's 2023-07-01 vs. the full year's 2022-10-01)
+            # distinguishes the quarterly figure from the annual one.
+            assert len(income_statement) == 2
+            by_period_start = {r.period_start: r for r in income_statement}
+            assert json.loads(by_period_start["2023-07-01"].fields_json) == {"Revenues": 25000000000}
+            assert json.loads(by_period_start["2022-10-01"].fields_json) == {"Revenues": 383285000000}
+            for r in income_statement:
+                assert r.period_end == "2023-09-30"
+
             earnings = [r for r in pages if r.statement_type == "earnings"]
             assert len(earnings) == 1
             assert json.loads(earnings[0].fields_json) == {"eps_actual": 6.13}
@@ -97,7 +125,7 @@ async def test_fetch_fundamentals_classifies_and_parses_facts(tmp_path):
             # SomeUnmappedConcept has no classification and is skipped. AssetsCurrent's
             # one data point has fp="CY" (not Q1-4/FY) -- it must be quarantined into
             # the generic "profile" bucket, not dropped or passed downstream to crash on.
-            assert len(pages) == 4
+            assert len(pages) == 6
             quarantined = [r for r in pages if r.statement_type == "profile"]
             assert len(quarantined) == 1
             assert json.loads(quarantined[0].fields_json) == {"unrecognized_fiscal_period:AssetsCurrent:CY": 1}
