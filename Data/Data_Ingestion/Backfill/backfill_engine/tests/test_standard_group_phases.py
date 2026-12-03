@@ -1,0 +1,82 @@
+import pytest
+
+from backfill_engine.groups import standard
+from backfill_engine.groups.standard import PHASE_NAMES, _parse_phases, run
+
+
+def test_parse_phases_none_means_all():
+    assert _parse_phases(None) is None
+    assert _parse_phases("") is None
+
+
+def test_parse_phases_accepts_numbers():
+    assert _parse_phases("4,5") == {4, 5}
+
+
+def test_parse_phases_accepts_names():
+    assert _parse_phases("hourly-bars,intraday-bars") == {4, 5}
+
+
+def test_parse_phases_accepts_mixed_numbers_and_names():
+    assert _parse_phases("1,hourly-bars") == {1, 4}
+
+
+def test_parse_phases_strips_whitespace():
+    assert _parse_phases(" 4 , 5 ") == {4, 5}
+
+
+def test_parse_phases_rejects_unknown_token():
+    with pytest.raises(SystemExit):
+        _parse_phases("not-a-real-phase")
+
+
+def test_parse_phases_rejects_out_of_range_number():
+    with pytest.raises(SystemExit):
+        _parse_phases("99")
+
+
+def test_every_phase_name_round_trips():
+    for num in PHASE_NAMES:
+        assert _parse_phases(str(num)) == {num}
+        assert _parse_phases(PHASE_NAMES[num]) == {num}
+
+
+class _FakeClient:
+    async def close(self):
+        pass
+
+
+@pytest.fixture
+def no_real_backend(monkeypatch):
+    monkeypatch.setattr(standard, "build_market_db_client", lambda: _FakeClient())
+
+    async def fake_symbols_for_group(client, group):
+        return [{"symbol": "AAPL", "asset_class": "equity", "preferred_provider": "alpaca"}]
+    monkeypatch.setattr(standard, "symbols_for_group", fake_symbols_for_group)
+
+    ran_phases: list[str] = []
+
+    async def fake_run_phase(engine, title, symbols, dataset, **kwargs):
+        ran_phases.append(title)
+        return []
+    monkeypatch.setattr(standard, "run_phase", fake_run_phase)
+
+    class _FakeEngine:
+        async def close(self):
+            pass
+    monkeypatch.setattr(standard, "BackfillEngine", lambda settings: _FakeEngine())
+
+    return ran_phases
+
+
+@pytest.mark.asyncio
+async def test_run_with_no_phases_argument_runs_all_five(no_real_backend):
+    await run()
+    assert len(no_real_backend) == 5
+
+
+@pytest.mark.asyncio
+async def test_run_with_explicit_phases_skips_the_rest(no_real_backend):
+    await run(phases={4, 5})
+    assert len(no_real_backend) == 2
+    assert all("PHASE 4" in t or "PHASE 5" in t for t in no_real_backend)

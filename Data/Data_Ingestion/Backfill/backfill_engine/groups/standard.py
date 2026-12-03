@@ -29,6 +29,7 @@ provider, so both still run there.
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
 import sys
 from datetime import datetime, timedelta
@@ -97,7 +98,23 @@ async def run_phase(engine: BackfillEngine, title: str, symbols: list[str], data
     return failed
 
 
-async def run() -> dict:
+PHASE_NAMES = {
+    1: "daily-bars",
+    2: "fundamentals",
+    3: "corporate-actions",
+    4: "hourly-bars",
+    5: "intraday-bars",
+}
+
+
+async def run(phases: set[int] | None = None) -> dict:
+    """`phases`: which phase numbers to run (see PHASE_NAMES), or None for
+    all five. Lets an already-completed phase (e.g. daily bars, fundamentals)
+    be skipped on a rerun instead of re-fetching data that's already in the
+    database -- a prior run dying partway through (checkpoint tracking is
+    per-pod, not resumable across a restart) otherwise means redoing every
+    earlier phase just to reach the one that actually needs finishing.
+    """
     client = build_market_db_client()
     if client is None:
         raise RuntimeError("MARKET_DATA_DB_URL must be set")
@@ -127,27 +144,66 @@ async def run() -> dict:
         # to ALL_PROVIDERS (which also drives bars/corporate_actions, which
         # it doesn't support).
         fundamentals_providers = ALL_PROVIDERS + (["sec_edgar"] if settings.sec_edgar_enabled else [])
+        run_all = phases is None
 
-        failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"],
-                                     preferred_providers=preferred_providers)
-        failures += await run_phase(engine, "PHASE 2: Fundamentals (equity/ETF)",
-                                     equity_etf_symbols, "fundamentals", providers=fundamentals_providers)
-        failures += await run_phase(engine, "PHASE 3: Corporate Actions (equity/ETF)",
-                                     equity_etf_symbols, "corporate_actions")
-        failures += await run_phase(engine, f"PHASE 4: Hourly Bars, 5yr ({FIVE_YEARS_AGO} -> {TODAY})",
-                                     symbols, "bars", resolutions=["1hour"], start=FIVE_YEARS_AGO, end=TODAY,
-                                     preferred_providers=preferred_providers)
-        failures += await run_phase(engine, f"PHASE 5: Intraday Bars (15/5/1-min), 2yr ({TWO_YEARS_AGO} -> {TODAY})",
-                                     symbols, "bars", resolutions=["15min", "5min", "1min"],
-                                     start=TWO_YEARS_AGO, end=TODAY, preferred_providers=preferred_providers)
+        if run_all or 1 in phases:
+            failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"],
+                                         preferred_providers=preferred_providers)
+        if run_all or 2 in phases:
+            failures += await run_phase(engine, "PHASE 2: Fundamentals (equity/ETF)",
+                                         equity_etf_symbols, "fundamentals", providers=fundamentals_providers)
+        if run_all or 3 in phases:
+            failures += await run_phase(engine, "PHASE 3: Corporate Actions (equity/ETF)",
+                                         equity_etf_symbols, "corporate_actions")
+        if run_all or 4 in phases:
+            failures += await run_phase(engine, f"PHASE 4: Hourly Bars, 5yr ({FIVE_YEARS_AGO} -> {TODAY})",
+                                         symbols, "bars", resolutions=["1hour"], start=FIVE_YEARS_AGO, end=TODAY,
+                                         preferred_providers=preferred_providers)
+        if run_all or 5 in phases:
+            failures += await run_phase(
+                engine, f"PHASE 5: Intraday Bars (15/5/1-min), 2yr ({TWO_YEARS_AGO} -> {TODAY})",
+                symbols, "bars", resolutions=["15min", "5min", "1min"],
+                start=TWO_YEARS_AGO, end=TODAY, preferred_providers=preferred_providers)
     finally:
         await engine.close()
 
     return {"group": "standard", "symbols": len(symbols), "failures": sorted(set(failures))}
 
 
+def _parse_phases(arg: str | None) -> set[int] | None:
+    if not arg:
+        return None
+    by_name = {name: num for num, name in PHASE_NAMES.items()}
+    phases = set()
+    for token in arg.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        if token.isdigit():
+            num = int(token)
+        elif token in by_name:
+            num = by_name[token]
+        else:
+            raise SystemExit(f"unknown phase {token!r}, expected one of "
+                             f"{sorted(PHASE_NAMES)} or {sorted(by_name)}")
+        if num not in PHASE_NAMES:
+            raise SystemExit(f"unknown phase {num!r}, expected one of {sorted(PHASE_NAMES)}")
+        phases.add(num)
+    return phases
+
+
 def main(argv: list[str] | None = None) -> int:
-    result = asyncio.run(run())
+    parser = argparse.ArgumentParser(prog="market-backfill-standard", description=__doc__)
+    parser.add_argument(
+        "--phase", default=None,
+        help="Comma list of phase numbers or names to run (default: all 5). "
+             f"Names: {', '.join(f'{n}={name}' for n, name in PHASE_NAMES.items())}. "
+             "E.g. --phase 4,5 or --phase hourly-bars,intraday-bars to resume after an "
+             "earlier phase already completed, instead of redoing it.")
+    args = parser.parse_args(argv)
+    phases = _parse_phases(args.phase)
+
+    result = asyncio.run(run(phases))
     print(f"\nSTANDARD_TOTAL symbols={result['symbols']} failures={len(result['failures'])}")
     return 1 if result["failures"] else 0
 

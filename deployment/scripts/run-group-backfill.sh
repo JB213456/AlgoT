@@ -36,10 +36,13 @@ case "$GROUP" in
   full)           COMMAND=market-backfill-full ;;
   seed-registry)  COMMAND=market-backfill-seed-registry ;;
   *)
-    echo "Usage: $0 standard|lse-spot|lse-yield|sec-edgar|full|seed-registry" >&2
+    echo "Usage: $0 standard|lse-spot|lse-yield|sec-edgar|full|seed-registry [extra args]" >&2
+    echo "  e.g. $0 standard --phase 4,5   # resume just the hourly/intraday phases" >&2
     exit 2
     ;;
 esac
+shift
+EXTRA_ARGS=("$@")
 
 export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
 
@@ -65,22 +68,26 @@ sed -e "s|__INGESTION_IMAGE__|$INGESTION_IMAGE|g" \
     -e "s|__OCI_NAMESPACE__|$OCI_NAMESPACE|g" \
     "$TEMPLATE" > "$RENDERED"
 
-python3 - "$RENDERED" "$COMMAND" <<'PY'
+python3 - "$RENDERED" "$COMMAND" "${EXTRA_ARGS[@]}" <<'PY'
 import sys, pathlib, yaml
 
 path = pathlib.Path(sys.argv[1])
 command = sys.argv[2]
+extra_args = sys.argv[3:]
 doc = yaml.safe_load(path.read_text())
 
 containers = doc["spec"]["template"]["spec"]["containers"]
 backfill = next(c for c in containers if c["name"] == "backfill")
 # args[1] is "$0" in the shell script (args[0]); replacing it with the
 # group's console script is all this template needs to run a whole group
-# instead of a single --symbol backfill.
+# instead of a single --symbol backfill. Anything after the group name on
+# this script's own command line (e.g. --phase 4,5) is passed straight
+# through to that console script.
 backfill["args"][1] = command
+backfill["args"].extend(extra_args)
 
 path.write_text(yaml.safe_dump(doc, default_flow_style=False, sort_keys=False))
-print(f"backfill command: {command}")
+print(f"backfill command: {command} {' '.join(extra_args)}".rstrip())
 PY
 
 echo "==> Creating backfill Job"
