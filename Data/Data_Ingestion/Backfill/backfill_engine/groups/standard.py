@@ -43,9 +43,13 @@ TODAY = datetime.now().strftime("%Y-%m-%d")
 FIVE_YEARS_AGO = (datetime.now() - timedelta(days=5 * 365)).strftime("%Y-%m-%d")
 TWO_YEARS_AGO = (datetime.now() - timedelta(days=2 * 365)).strftime("%Y-%m-%d")
 
-# Each Provider enforces its own rate limit/concurrency internally, so this
-# only bounds local memory/log concurrency, not request rate.
-SYMBOL_CONCURRENCY = 20
+# Each Provider enforces its own rate limit/concurrency internally, but
+# market_data_db writes/reads are not rate-limited at all -- at 20, enough
+# symbol tasks finished their (now fast, unthrottled) Alpaca fetch in the
+# same window to send ~20 concurrent requests to the DB's single 1-CPU pod,
+# which couldn't even answer its own health check in time and crash-looped
+# (observed live). Lower until that's no longer the bottleneck.
+SYMBOL_CONCURRENCY = 5
 ALL_PROVIDERS = ["alpaca", "lse"]
 EQUITY_ETF_CLASSES = {"equity", "etf"}
 
