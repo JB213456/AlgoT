@@ -34,7 +34,8 @@ class AlpacaProvider(Provider):
     name = "alpaca"
 
     def __init__(self, api_key: str, secret_key: str, rate_limit_per_minute: int = 200,
-                 max_concurrent: int = 4, max_retries: int = 5, retry_base_delay: float = 1.0) -> None:
+                 max_concurrent: int = 4, max_retries: int = 5, retry_base_delay: float = 1.0,
+                 backstop_timeout: float = 45.0) -> None:
         self._client = httpx.AsyncClient(
             base_url=BASE_URL,
             headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": secret_key},
@@ -44,15 +45,41 @@ class AlpacaProvider(Provider):
         self._semaphore = asyncio.Semaphore(max_concurrent)
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
+        self._backstop_timeout = backstop_timeout
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    async def _get_with_backstop(self, path: str, params: dict) -> httpx.Response:
+        """A hard timeout on top of the client's own 30s one.
+
+        Observed in production: a request can sit on an established TCP
+        connection for *hours* with no data moving either way and no
+        exception raised -- the client's configured timeout should catch
+        this (it covers connect/read/write/pool) but evidently doesn't
+        always, most likely a connection that's gone dead on the far end
+        without a FIN/RST ever arriving to tell httpx so. Without this,
+        that failure mode is silent: no log line, no retry, just a stuck
+        task forever. asyncio.TimeoutError isn't an httpx.TimeoutException,
+        so it's translated into one here instead of being added to
+        retry_request's except clause, which would make every other
+        caller's genuine asyncio-level timeouts look like a transport retry.
+        """
+        try:
+            return await asyncio.wait_for(
+                self._client.get(path, params={k: v for k, v in params.items() if v is not None}),
+                timeout=self._backstop_timeout,
+            )
+        except asyncio.TimeoutError as exc:
+            logger.warning("alpaca GET %s: hit the %.0fs hard backstop timeout -- "
+                            "the client's own 30s timeout did not fire", path, self._backstop_timeout)
+            raise httpx.ReadTimeout(f"{path}: exceeded {self._backstop_timeout:.0f}s hard backstop timeout") from exc
 
     async def _get(self, path: str, params: dict) -> dict:
         await self._bucket.acquire()
         async with self._semaphore:
             response = await retry_request(
-                lambda: self._client.get(path, params={k: v for k, v in params.items() if v is not None}),
+                lambda: self._get_with_backstop(path, params),
                 max_retries=self._max_retries,
                 base_delay=self._retry_base_delay,
                 description=f"alpaca GET {path}",

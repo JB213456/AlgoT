@@ -1,3 +1,6 @@
+import asyncio
+
+import httpx
 import pytest
 import respx
 from httpx import Response
@@ -74,6 +77,40 @@ async def test_crypto_symbol_uses_crypto_endpoint():
             async for page in provider.fetch_bars("BTC/USD", "1Day", "2024-01-01", "2024-01-03"):
                 pages.append(page)
             assert len(pages) == 1
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_hard_backstop_timeout_fires_when_a_request_hangs(monkeypatch):
+    """A request that never completes must not block forever.
+
+    httpx's own configured timeout is supposed to catch this, but a
+    connection that's gone dead without a FIN/RST can leave it waiting
+    indefinitely anyway (observed in production: a multi-hour stall with no
+    error and no log line). The backstop is the independent safety net.
+    """
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000,
+                               max_retries=0, backstop_timeout=0.05)
+    try:
+        async def hangs_forever(*args, **kwargs):
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(provider._client, "get", hangs_forever)
+        with pytest.raises(httpx.ReadTimeout, match="0s hard backstop timeout"):
+            await provider._get_with_backstop("/v2/stocks/bars", {"symbols": "AAPL"})
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_hard_backstop_timeout_is_silent_on_a_normal_response(monkeypatch):
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000, backstop_timeout=5.0)
+    try:
+        with respx.mock(base_url="https://data.alpaca.markets") as mock:
+            mock.get("/v2/stocks/bars").mock(return_value=Response(200, json={"bars": {}}))
+            response = await provider._get_with_backstop("/v2/stocks/bars", {"symbols": "AAPL"})
+            assert response.status_code == 200
     finally:
         await provider.close()
 
