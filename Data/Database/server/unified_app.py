@@ -68,6 +68,7 @@ class ReadRequest(BaseModel):
     symbols: list[str] | None = None
     providers: list[str] | None = None
     sources: list[str] | None = None
+    timeframes: list[str] | None = None
     start: datetime | None = None
     end: datetime | None = None
     as_of: datetime | None = None
@@ -78,8 +79,17 @@ class ReadRequest(BaseModel):
 
 @app.get("/health")
 def health(db: UnifiedMarketDataDB = Depends(get_db)) -> dict[str, Any]:
-    with db._lock:
-        db._con.execute("SELECT 1")
+    # db._lock serializes every DB call (DuckDB allows one writer); a real
+    # write under load can legitimately hold it well past the liveness
+    # probe's timeout. Bound the wait so that contention -- the server
+    # being busy, not dead -- doesn't get the pod killed (observed live:
+    # a crash loop with zero request logs, from kubelet repeatedly killing
+    # an otherwise-healthy pod stuck waiting on this same lock).
+    if db._lock.acquire(timeout=2.0):
+        try:
+            db._con.execute("SELECT 1")
+        finally:
+            db._lock.release()
     return {"status": "ok", "path": str(db.config.path)}
 
 

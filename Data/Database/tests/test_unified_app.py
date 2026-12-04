@@ -15,6 +15,18 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
+def test_health_responds_ok_while_the_db_lock_is_held_by_another_request(client):
+    from server.unified_app import get_db
+    db = get_db()
+    assert db._lock.acquire(timeout=1.0)
+    try:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+    finally:
+        db._lock.release()
+
+
 def test_enqueue_is_idempotent_and_claim_respects_priority(client):
     body = {"provider": "alpaca", "dataset": "bars", "symbol": "AAPL",
             "start": "2024-01-01T00:00:00Z", "end": "2024-01-02T00:00:00Z", "timeframe": "1Min"}
@@ -80,6 +92,25 @@ def test_monitoring_status_endpoint_reports_task_and_cooldown_state(client):
     assert status["pending_work"] == 1
     assert status["provider_cooldowns"][0]["provider"] == "lse"
     assert "database_bytes" in status
+
+
+def test_point_in_time_endpoint_filters_by_timeframe(client):
+    bars = [
+        {"symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+         "timestamp": "2024-01-02T14:30:00Z", "open": 100.0, "high": 100.5, "low": 99.5,
+         "close": 100.25, "volume": 10.0, "trade_count": 1, "vwap": 100.0},
+        {"symbol": "AAPL", "asset_class": "equity", "timeframe": "1Day",
+         "timestamp": "2024-01-02T00:00:00Z", "open": 99.0, "high": 101.0, "low": 98.5,
+         "close": 100.0, "volume": 1000.0, "trade_count": 50, "vwap": 99.8},
+    ]
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill", "records": bars})
+
+    response = client.post("/v1/datasets/bars/point-in-time", json={
+        "symbols": ["AAPL"], "timeframes": ["1Day"], "as_of": "2099-01-01T00:00:00Z", "dedup": None,
+    })
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    assert rows[0]["timeframe"] == "1Day"
 
 
 def test_aggregate_bars_endpoint_derives_hourly_bars(client):
