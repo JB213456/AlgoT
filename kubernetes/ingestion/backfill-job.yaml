@@ -185,6 +185,13 @@ spec:
         - name: checkpoints
           emptyDir: { sizeLimit: 2Gi }
         - name: tmp
-          emptyDir: { sizeLimit: 256Mi }
+          # Shared into all three containers, and the OCI CLI sidecars set
+          # HOME=/tmp, so their config/session + upload/download buffering
+          # for the checkpoint sqlite file lands here too. That file was
+          # already observed at 226MB and keeps growing with ingestion
+          # history -- 256Mi left no headroom and kubelet was evicting the
+          # whole pod outright ("Usage of EmptyDir volume \"tmp\" exceeds
+          # the limit") partway through otherwise-healthy runs.
+          emptyDir: { sizeLimit: 1Gi }
         - name: scripts
           configMap: { name: checkpoint-scripts, defaultMode: 0555 }
