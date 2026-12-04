@@ -1,4 +1,4 @@
-FROM python:3.12-slim@sha256:a0e2dd78cc679ddfffea960fe45ecfcff9ac2f68d67917a0edfcde5c2100151b AS base
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -10,7 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # any HIGH/CRITICAL CVE that has a fix available, so each pin below exists to
 # clear a specific finding and must be bumped when a newer fix is published:
 #
-#   libzstd1  CVE-2026-124851  uninitialised-buffer information disclosure
+#   libzstd1                 CVE-2026-124851  uninitialised-buffer information disclosure
+#   libssl3t64/openssl-*     CVE-2026-107494  OpenSSL QUIC unbounded frame queueing DoS
+#                            CVE-2026-124709  OpenSSL QUIC stream handling memory leak DoS
 #
 # Applied in `base` so the builder and runtime stages share one patched layer.
 #
@@ -26,6 +28,9 @@ RUN find /etc/apt \( -name '*.list' -o -name '*.sources' \) -exec sed -i \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 \
+        openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ---- builder: build a wheel + resolve deps in an isolated layer -----------------
