@@ -8,7 +8,7 @@
 # talks to it only over HTTP (MARKET_DATA_DB_URL), so it stays independently
 # deployable and has none of that service's heavier dependencies
 # (duckdb/pyarrow/sqlalchemy).
-FROM python:3.12-slim@sha256:a0e2dd78cc679ddfffea960fe45ecfcff9ac2f68d67917a0edfcde5c2100151b AS base
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
