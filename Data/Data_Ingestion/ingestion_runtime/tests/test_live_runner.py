@@ -3,40 +3,30 @@ import asyncio
 import pytest
 
 from ingestion_runtime import live_runner
-from live_ingestion.config import Settings
-
-
-def _settings(**overrides):
-    base = dict(alpaca_api_key="k", alpaca_secret_key="s", symbols=("AAPL",),
-                subscriptions=frozenset({"trades"}), rest_rate_limit_per_minute=150)
-    base.update(overrides)
-    return Settings(**base)
 
 
 def test_build_sink_returns_none_without_url(monkeypatch):
     monkeypatch.delenv("MARKET_DATA_DB_URL", raising=False)
-    assert live_runner._build_sink(_settings()) is None
+    assert live_runner._build_sink() is None
 
 
 def test_build_sink_returns_none_without_api_key(monkeypatch):
     monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db-unified:8001")
     monkeypatch.delenv("MARKET_DATA_DB_API_KEY", raising=False)
-    assert live_runner._build_sink(_settings()) is None
+    assert live_runner._build_sink() is None
 
 
-def test_build_sink_returns_configured_sink_with_reserved_rate(monkeypatch):
+def test_build_sink_returns_configured_sink(monkeypatch):
     monkeypatch.setenv("MARKET_DATA_DB_URL", "http://market-data-db-unified:8001")
     monkeypatch.setenv("MARKET_DATA_DB_API_KEY", "secret")
-    sink = live_runner._build_sink(_settings(rest_rate_limit_per_minute=200))
+    sink = live_runner._build_sink()
     assert sink is not None
     assert sink.provider == "alpaca"
-    assert sink.reserved_rate_per_minute == 200
 
 
 class _FakeSink:
     def __init__(self):
         self.flush_calls = 0
-        self.renew_calls: list[float] = []
         self.flush_raises = False
 
     async def flush(self):
@@ -44,9 +34,6 @@ class _FakeSink:
         if self.flush_raises:
             raise RuntimeError("flush failed")
         return {}
-
-    async def renew_reservation(self, ttl_seconds):
-        self.renew_calls.append(ttl_seconds)
 
 
 @pytest.mark.asyncio
@@ -65,7 +52,6 @@ async def test_heartbeat_and_flush_loop_ticks_until_stopped(tmp_path, monkeypatc
     await live_runner._heartbeat_and_flush_loop(engine=None, sink=sink, stop=stop)
 
     assert sink.flush_calls >= 1
-    assert sink.renew_calls and sink.renew_calls[0] == live_runner.RATE_RESERVATION_TTL_SECONDS
     assert heartbeat_path.exists()
     assert float(heartbeat_path.read_text())
 

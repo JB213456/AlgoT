@@ -21,22 +21,6 @@ async def test_token_bucket_blocks_past_capacity():
 
 
 @pytest.mark.asyncio
-async def test_adjust_capacity_shrinks_and_caps_pending_tokens():
-    bucket = TokenBucket(rate_per_minute=600, burst=10)
-    await bucket.adjust_capacity(2)
-    assert bucket.capacity == 2
-    assert bucket.tokens <= 2
-    assert bucket.refill_per_second == pytest.approx(2 / 60.0)
-
-
-@pytest.mark.asyncio
-async def test_adjust_capacity_never_goes_to_zero():
-    bucket = TokenBucket(rate_per_minute=60)
-    await bucket.adjust_capacity(0)
-    assert bucket.capacity == 1.0
-
-
-@pytest.mark.asyncio
 async def test_rolling_quota_allows_within_limit():
     quota = RollingQuota(limit=100, window_seconds=60)
     await quota.consume(50)

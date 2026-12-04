@@ -9,7 +9,6 @@ from httpx import Response
 from backfill_engine.config import Settings
 from backfill_engine.engine import BackfillEngine
 from backfill_engine.market_db_client import MarketDBClient
-from backfill_engine.rate_limit import TokenBucket
 from backfill_engine.retry import RetryAfterTooLong
 
 
@@ -59,34 +58,6 @@ async def test_is_cooling_down_false_once_expired(engine):
         mock.get("/v1/providers/lse/cooldown").mock(return_value=Response(200, json={"cooldown": None}))
         assert await engine._is_cooling_down("lse") is False
     assert "lse" not in engine._cooldowns
-
-
-@pytest.mark.asyncio
-async def test_sync_shared_capacity_shrinks_bucket_by_reservation(engine):
-    class _FakeProvider:
-        def __init__(self):
-            self._bucket = TokenBucket(rate_per_minute=200)
-
-    engine.providers["alpaca"] = _FakeProvider()
-    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
-        mock.get("/v1/providers/alpaca/reservation").mock(return_value=Response(200, json={
-            "reservation": {"provider": "alpaca", "owner": "live-ingestion", "reserved_per_minute": 150.0},
-        }))
-        await engine._sync_shared_capacity("alpaca")
-    assert engine.providers["alpaca"]._bucket.capacity == 50.0
-
-
-@pytest.mark.asyncio
-async def test_sync_shared_capacity_restores_full_rate_without_reservation(engine):
-    class _FakeProvider:
-        def __init__(self):
-            self._bucket = TokenBucket(rate_per_minute=200)
-
-    engine.providers["alpaca"] = _FakeProvider()
-    with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
-        mock.get("/v1/providers/alpaca/reservation").mock(return_value=Response(200, json={"reservation": None}))
-        await engine._sync_shared_capacity("alpaca")
-    assert engine.providers["alpaca"]._bucket.capacity == 200.0
 
 
 @pytest.mark.asyncio

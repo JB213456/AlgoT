@@ -64,11 +64,9 @@ class LiveHttpSink:
     """
 
     def __init__(self, base_url: str, api_key: str, *, provider: str = "alpaca", batch_size: int = 500,
-                 max_retries: int = 3, retry_base_delay: float = 1.0,
-                 reserved_rate_per_minute: float | None = None) -> None:
+                 max_retries: int = 3, retry_base_delay: float = 1.0) -> None:
         self._client = httpx.AsyncClient(base_url=base_url, headers={"X-API-Key": api_key}, timeout=30.0)
         self.provider = provider
-        self.reserved_rate_per_minute = reserved_rate_per_minute
         self.batch_size = batch_size
         self._max_retries = max_retries
         self._retry_base_delay = retry_base_delay
@@ -123,27 +121,6 @@ class LiveHttpSink:
                                  len(records), dataset, attempt, exc)
                     return 0
                 await sleep(self._retry_base_delay * (2 ** (attempt - 1)))
-
-    async def renew_reservation(self, *, ttl_seconds: float) -> None:
-        """Claim `reserved_rate_per_minute` of this provider's account-wide
-        rate limit for live ingestion (see req 13), so a concurrently running
-        backfill Job shrinks its own request rate instead of both workloads
-        independently assuming they own the whole limit. Call periodically
-        (e.g. from the same loop as flush()) with a ttl comfortably longer
-        than the call interval; a missed renewal (crash, redeploy) lets the
-        reservation lapse on its own rather than starving backfill forever.
-        """
-        if self.reserved_rate_per_minute is None:
-            return
-        try:
-            response = await self._client.post(
-                f"/v1/providers/{self.provider}/reservation",
-                json={"owner": "live-ingestion", "reserved_per_minute": self.reserved_rate_per_minute,
-                      "ttl_seconds": ttl_seconds},
-            )
-            response.raise_for_status()
-        except (httpx.TransportError, httpx.HTTPStatusError):
-            logger.warning("failed to renew %s rate-limit reservation", self.provider, exc_info=True)
 
     async def close(self) -> None:
         await self._client.aclose()

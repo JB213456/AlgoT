@@ -1,4 +1,3 @@
-import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -59,31 +58,6 @@ async def test_handle_event_buffers_until_batch_size():
         trade = _Trade(symbol="AAPL", timestamp=_ts(), price=100.0, size=10)
         sink.handle_event(_Event(_EventType.TRADE, trade))
         assert len(sink._buffers["trades"]) == 1
-    finally:
-        await sink.close()
-
-
-@pytest.mark.asyncio
-async def test_renew_reservation_posts_configured_rate():
-    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret", provider="alpaca",
-                        reserved_rate_per_minute=200)
-    try:
-        with respx.mock(base_url="http://market-data-db-unified:8001") as mock:
-            route = mock.post("/v1/providers/alpaca/reservation").mock(return_value=Response(200, json={}))
-            await sink.renew_reservation(ttl_seconds=90)
-            body = json.loads(route.calls.last.request.content)
-            assert body == {"owner": "live-ingestion", "reserved_per_minute": 200, "ttl_seconds": 90}
-    finally:
-        await sink.close()
-
-
-@pytest.mark.asyncio
-async def test_renew_reservation_is_noop_without_configured_rate():
-    sink = LiveHttpSink("http://market-data-db-unified:8001", "secret")
-    try:
-        with respx.mock(base_url="http://market-data-db-unified:8001", assert_all_called=True):
-            # No route registered: a POST here would fail the test.
-            await sink.renew_reservation(ttl_seconds=90)
     finally:
         await sink.close()
 

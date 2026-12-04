@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -150,30 +149,6 @@ class BackfillEngine:
         # calls for the same provider (many symbols/resolutions) don't each
         # round-trip to market_data_db just to re-confirm it's still cooling.
         self._cooldowns: dict[str, datetime] = {}
-        # TTL cache for req 13's shared-capacity check: re-read every symbol
-        # would add a round trip per symbol for a value that changes on the
-        # order of live ingestion's own heartbeat interval, not per-request.
-        self._capacity_synced_until: dict[str, float] = {}
-        self._capacity_sync_ttl_seconds = 30.0
-
-    async def _sync_shared_capacity(self, provider_name: str) -> None:
-        """Shrink this provider's TokenBucket to leave room for whatever
-        live ingestion has reserved for itself (see req 13 and
-        UnifiedMarketDataDB.set_provider_reservation) instead of both
-        workloads independently assuming they own the whole account-wide
-        rate limit. A no-op for providers with no reservation, no shared
-        bucket (e.g. sec_edgar), or when checked again within the TTL.
-        """
-        bucket = getattr(self.providers.get(provider_name), "_bucket", None)
-        if bucket is None or self.market_db_client is None:
-            return
-        now = time.monotonic()
-        if self._capacity_synced_until.get(provider_name, 0.0) > now:
-            return
-        self._capacity_synced_until[provider_name] = now + self._capacity_sync_ttl_seconds
-        reservation = await self.market_db_client.get_provider_reservation(provider_name)
-        reserved = reservation["reserved_per_minute"] if reservation else 0.0
-        await bucket.adjust_capacity(bucket.base_rate_per_minute - reserved)
 
     async def _apply_cooldown(self, stat: RunStats, provider_name: str,
                               exc: QuotaExceeded | RetryAfterTooLong) -> None:
@@ -487,7 +462,6 @@ class BackfillEngine:
             if await self._is_cooling_down(provider_name):
                 logger.info("provider %s is in cooldown -- skipping %s this run", provider_name, symbol)
                 continue
-            await self._sync_shared_capacity(provider_name)
             if "bars" in datasets:
                 all_stats.extend(await self.backfill_bars(provider_name, symbol, start, end, resolutions))
             if "option_chain" in datasets:
