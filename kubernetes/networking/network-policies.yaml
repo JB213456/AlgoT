@@ -63,6 +63,24 @@ spec:
           podSelector:
             matchLabels:
               app: algot-feature-engineering
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: algot-core
+          podSelector:
+            matchLabels:
+              app: algot-signal-aggregator
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: algot-core
+          podSelector:
+            matchLabels:
+              app: algot-portfolio-manager
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: algot-core
+          podSelector:
+            matchLabels:
+              app: algot-execution-engine
       ports:
         - protocol: TCP
           port: 8001

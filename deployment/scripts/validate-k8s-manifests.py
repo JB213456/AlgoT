@@ -104,7 +104,7 @@ def check_document(doc: dict, path: str, problems: list[Problem]) -> None:
 
     # --- scope: each manifest area is confined to its designated namespace ---
     namespace = (doc.get("metadata") or {}).get("namespace")
-    if "/features/" in path:
+    if "/features/" in path or "/aggregator/" in path or "/portfolio/" in path or "/risk/" in path or "/execution/" in path:
         allowed_namespace = FEATURE_NAMESPACE
     elif "/image-build/" in path:
         allowed_namespace = BUILD_NAMESPACE
