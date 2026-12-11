@@ -91,6 +91,10 @@ ALL_SERVICES=(
   "database:$REPO_ROOT/Data/Database:Dockerfile:python -c 'import market_data_db, duckdb, pyarrow; print(\"ok\")'"
   "ingestion:$REPO_ROOT/Data/Data_Ingestion:Dockerfile:python -c 'import live_ingestion, backfill_engine, ingestion_runtime; print(\"ok\")'"
   "feature-engineering:$REPO_ROOT/Core/Feature_Engineering:Dockerfile:python -c 'import feature_engineering, feature_engineering.api; print(\"ok\")'"
+  "risk-management:$REPO_ROOT/Core/Risk_Management:Dockerfile:python -c 'import risk_management, risk_management.api; print(\"ok\")'"
+  "execution-engine:$REPO_ROOT/Core/Execution_Engine:Dockerfile:python -c 'import execution_engine, execution_engine.api; print(\"ok\")'"
+  "portfolio-manager:$REPO_ROOT/Core/Portfolio_Manager:Dockerfile:python -c 'import portfolio_manager, portfolio_manager.api; print(\"ok\")'"
+  "signal-aggregator:$REPO_ROOT/Core/Signal_Aggregator:Dockerfile:python -c 'import signal_aggregator, signal_aggregator.api; print(\"ok\")'"
   "toolbox:$REPO_ROOT/deployment/toolbox:Dockerfile:python -c 'print(\"ok\")'"
 )
 
@@ -108,7 +112,7 @@ else
       fi
     done
     [[ $found -eq 1 ]] || {
-      echo "FATAL: unknown service '$want'. Known: database ingestion feature-engineering toolbox" >&2
+      echo "FATAL: unknown service '$want'. Known: database ingestion feature-engineering risk-management execution-engine portfolio-manager signal-aggregator toolbox" >&2
       exit 1
     }
   done

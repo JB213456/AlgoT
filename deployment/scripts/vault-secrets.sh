@@ -10,6 +10,8 @@
 #   vault-secrets.sh sync            create the Kubernetes Secrets from Vault
 #   vault-secrets.sh feature-key     create the feature API key in Vault once
 #   vault-secrets.sh sync-features   create algot-core feature and pull Secrets
+#   vault-secrets.sh core-keys       create risk/execution/portfolio/aggregator role keys once
+#   vault-secrets.sh sync-core       create algot-risk/execution/portfolio/aggregator-keys Secrets
 #   vault-secrets.sh list            list secret names and versions (no values)
 #
 # Terraform owns the vault and its master key; it deliberately does NOT own
@@ -357,6 +359,128 @@ json.dump({"apiVersion": "v1", "kind": "Secret",
 
     echo
     echo "Secrets applied from Vault. No value touched disk or stdout."
+    ;;
+
+  core-keys)
+    # One-time role keys for Risk Management / Execution Engine / Portfolio
+    # Manager / Signal Aggregator, generated the same way as feature-key:
+    # created once, left alone on every later run so a redeploy never
+    # silently rotates (and thereby revokes) a live role key.
+    for name in algot-risk-portfolio-key algot-risk-reconciler-key \
+                algot-risk-execution-key algot-risk-operator-key algot-risk-signing-key \
+                algot-execution-api-key algot-execution-operator-key \
+                algot-portfolio-api-key algot-aggregator-api-key; do
+      existing="$(secret_ocid "$name")"
+      if [[ -n "$existing" && "$existing" != "null" ]]; then
+        echo "    SKIP     $name (already in Vault)"
+      else
+        value="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+        put_secret "$name" "$value"
+        unset value
+      fi
+    done
+    # Not a secret (an account identifier, not a credential) but stored the
+    # same way since the Execution Engine manifest reads it via
+    # secretKeyRef alongside the real credentials. Optional: only used as
+    # an extra same-account safety check (see service.py), so a missing
+    # value here is not fatal -- it only skips that check.
+    if [[ -n "${ALPACA_ACCOUNT_ID:-}" ]]; then
+      existing="$(secret_ocid algot-alpaca-account-id)"
+      if [[ -n "$existing" && "$existing" != "null" ]]; then
+        echo "    SKIP     algot-alpaca-account-id (already in Vault)"
+      else
+        put_secret algot-alpaca-account-id "$ALPACA_ACCOUNT_ID"
+      fi
+    fi
+    ;;
+
+  sync-core)
+    # Build the four algot-core Secrets from Vault. Role keys are shared
+    # across two services' manifests on purpose (e.g. the risk-execution-key
+    # the Execution Engine authenticates to Risk Management with must equal
+    # Risk Management's own execution-key) -- each pair below is the same
+    # Vault secret read twice, not two independently generated values.
+    command -v kubectl >/dev/null || { echo "FATAL: kubectl not found" >&2; exit 1; }
+    DB_CLIENT_KEY="$(get_secret algot-market-data-db-client-key)"
+    FEATURE_KEY="$(get_secret algot-feature-api-key)"
+    ALPACA_KEY="$(get_secret algot-alpaca-api-key)"
+    ALPACA_SECRET="$(get_secret algot-alpaca-secret-key)"
+    ALPACA_ACCOUNT_ID="$(get_secret algot-alpaca-account-id || true)"
+    RISK_PORTFOLIO_KEY="$(get_secret algot-risk-portfolio-key)"
+    RISK_RECONCILER_KEY="$(get_secret algot-risk-reconciler-key)"
+    RISK_EXECUTION_KEY="$(get_secret algot-risk-execution-key)"
+    RISK_OPERATOR_KEY="$(get_secret algot-risk-operator-key)"
+    RISK_SIGNING_KEY="$(get_secret algot-risk-signing-key)"
+    EXECUTION_API_KEY="$(get_secret algot-execution-api-key)"
+    EXECUTION_OPERATOR_KEY="$(get_secret algot-execution-operator-key)"
+    PORTFOLIO_API_KEY="$(get_secret algot-portfolio-api-key)"
+    AGGREGATOR_API_KEY="$(get_secret algot-aggregator-api-key)"
+
+    for pair in "DB_CLIENT_KEY:$DB_CLIENT_KEY" "FEATURE_KEY:$FEATURE_KEY" \
+                "ALPACA_KEY:$ALPACA_KEY" "ALPACA_SECRET:$ALPACA_SECRET" \
+                "RISK_PORTFOLIO_KEY:$RISK_PORTFOLIO_KEY" "RISK_RECONCILER_KEY:$RISK_RECONCILER_KEY" \
+                "RISK_EXECUTION_KEY:$RISK_EXECUTION_KEY" "RISK_OPERATOR_KEY:$RISK_OPERATOR_KEY" \
+                "RISK_SIGNING_KEY:$RISK_SIGNING_KEY" "EXECUTION_API_KEY:$EXECUTION_API_KEY" \
+                "EXECUTION_OPERATOR_KEY:$EXECUTION_OPERATOR_KEY" "PORTFOLIO_API_KEY:$PORTFOLIO_API_KEY" \
+                "AGGREGATOR_API_KEY:$AGGREGATOR_API_KEY"; do
+      if [[ -z "${pair#*:}" ]]; then
+        echo "FATAL: ${pair%%:*} is missing from Vault. Run '$0 core-keys' first." >&2
+        exit 1
+      fi
+    done
+
+    export DB_CLIENT_KEY FEATURE_KEY ALPACA_KEY ALPACA_SECRET ALPACA_ACCOUNT_ID \
+           RISK_PORTFOLIO_KEY RISK_RECONCILER_KEY RISK_EXECUTION_KEY RISK_OPERATOR_KEY RISK_SIGNING_KEY \
+           EXECUTION_API_KEY EXECUTION_OPERATOR_KEY PORTFOLIO_API_KEY AGGREGATOR_API_KEY
+    python3 - <<PY | kubectl apply --server-side --field-manager=algot-vault-sync -f -
+import base64, json, os
+
+def b64(v):
+    return base64.b64encode(v.encode()).decode()
+
+secrets = [
+    ("algot-risk-keys", {
+        "portfolio-key": os.environ["RISK_PORTFOLIO_KEY"],
+        "reconciler-key": os.environ["RISK_RECONCILER_KEY"],
+        "execution-key": os.environ["RISK_EXECUTION_KEY"],
+        "operator-key": os.environ["RISK_OPERATOR_KEY"],
+        "signing-key": os.environ["RISK_SIGNING_KEY"],
+    }),
+    ("algot-execution-keys", {
+        "alpaca-key": os.environ["ALPACA_KEY"],
+        "alpaca-secret": os.environ["ALPACA_SECRET"],
+        "alpaca-account-id": os.environ.get("ALPACA_ACCOUNT_ID", ""),
+        "risk-execution-key": os.environ["RISK_EXECUTION_KEY"],
+        "execution-api-key": os.environ["EXECUTION_API_KEY"],
+        "operator-key": os.environ["EXECUTION_OPERATOR_KEY"],
+        "market-data-api-key": os.environ["DB_CLIENT_KEY"],
+    }),
+    ("algot-portfolio-keys", {
+        "portfolio-api-key": os.environ["PORTFOLIO_API_KEY"],
+        "aggregator-api-key": os.environ["AGGREGATOR_API_KEY"],
+        "database-api-key": os.environ["DB_CLIENT_KEY"],
+        "feature-api-key": os.environ["FEATURE_KEY"],
+        "risk-api-key": os.environ["RISK_PORTFOLIO_KEY"],
+    }),
+    ("algot-aggregator-keys", {
+        "aggregator-api-key": os.environ["AGGREGATOR_API_KEY"],
+        "database-api-key": os.environ["DB_CLIENT_KEY"],
+    }),
+]
+docs = []
+for name, data in secrets:
+    docs.append(json.dumps({
+        "apiVersion": "v1", "kind": "Secret",
+        "metadata": {"name": name, "namespace": "algot-core"},
+        "type": "Opaque",
+        "data": {k: b64(v) for k, v in data.items() if v},
+    }))
+print("\n---\n".join(docs))
+PY
+    unset DB_CLIENT_KEY FEATURE_KEY ALPACA_KEY ALPACA_SECRET ALPACA_ACCOUNT_ID \
+          RISK_PORTFOLIO_KEY RISK_RECONCILER_KEY RISK_EXECUTION_KEY RISK_OPERATOR_KEY RISK_SIGNING_KEY \
+          EXECUTION_API_KEY EXECUTION_OPERATOR_KEY PORTFOLIO_API_KEY AGGREGATOR_API_KEY
+    echo "Applied algot-risk-keys, algot-execution-keys, algot-portfolio-keys, algot-aggregator-keys to algot-core."
     ;;
 
   list)
