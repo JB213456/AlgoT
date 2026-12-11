@@ -9,7 +9,7 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
           podSelector:
             matchExpressions:
-              - {key: app, operator: In, values: [algot-portfolio-manager, algot-execution-engine, algot-risk-reconciler]}
+              - {key: app, operator: In, values: [algot-portfolio-manager, algot-execution-engine, algot-reconciler]}
       ports: [{protocol: TCP, port: 8080}]
   egress:
     - to:

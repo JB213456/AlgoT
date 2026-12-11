@@ -81,6 +81,12 @@ spec:
           podSelector:
             matchLabels:
               app: algot-execution-engine
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: algot-core
+          podSelector:
+            matchLabels:
+              app: algot-reconciler
       ports:
         - protocol: TCP
           port: 8001

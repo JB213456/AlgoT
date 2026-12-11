@@ -4,7 +4,7 @@ import httpx
 class RiskClient:
     def __init__(self, settings, client=None):
         self.settings = settings
-        self.client = client or httpx.Client(timeout=20)
+        self.client = client or httpx.Client(timeout=45)
         self.owned = client is None
 
     def _headers(self):

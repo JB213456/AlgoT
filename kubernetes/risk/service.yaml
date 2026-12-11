@@ -4,3 +4,10 @@ metadata: {name: algot-risk-management, namespace: algot-core}
 spec:
   selector: {app: algot-risk-management}
   ports: [{name: http, port: 8080, targetPort: http}]
+  # Readiness here means "has current account/market state", not "can
+  # accept connections" -- without this, the Service excludes the pod's
+  # endpoint while NotReady, so the Reconciler (the only thing that can
+  # ever make it Ready) can never reach it at all. The app itself still
+  # fails closed per-request on stale/missing state; this only lets that
+  # first connection happen.
+  publishNotReadyAddresses: true
