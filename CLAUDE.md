@@ -16,13 +16,17 @@ source today:
   (glue/runtime for the above). Packaged together into one `ingestion`
   Docker image (`Data/Data_Ingestion/Dockerfile`).
 - `Core/Feature_Engineering` — independent point-in-time feature service,
-  reads only the database's HTTP API. The other `Core/*` directories
-  (`Portfolio_Manager`, `Execution_Engine`, `Risk_Management`,
-  `Signal_Aggregator`) and all of `Monitoring/*` are **empty placeholders**:
-  their CI workflows (`portfolio-pipeline.yml` etc.) are deliberately
-  "inactive" and fail closed the moment tracked source is added, until a
-  real per-service pipeline is built. Don't go looking for implementations
-  there.
+  reads only the database's HTTP API. Deployed to `algot-core` and running.
+  `Core/Portfolio_Manager`, `Core/Execution_Engine`, `Core/Risk_Management`
+  and `Core/Signal_Aggregator` also have complete, tested source and their
+  own CI pipelines (`portfolio-pipeline.yml` etc., wired to the same
+  reusable CI/security/docker-build workflows as every other service) —
+  but as of the 2026-12-11 paper-trading readiness audit none of the four
+  has ever been deployed to the cluster or committed to git (`git status`
+  still shows them `??` untracked), so their pipelines have real test
+  coverage but zero run history. All of `Monitoring/*` remains an empty
+  placeholder — no Prometheus/Grafana/Alloy/Loki/Alertmanager exists
+  anywhere in the cluster.
 - `Strategies/` — a **separate, privately-excluded nested git repo**
   (`.gitignore`: `/Strategies/`, "the entire tree is intentionally
   excluded"). Five signal-generation strategies (CatalystDrift,
