@@ -7,29 +7,32 @@
 # Found during the 2026-12-11 paper-trading readiness audit: algot-core had
 # no ResourceQuota at all, so nothing stopped it (or algot-strategies, which
 # also has no quota of its own) from claiming CPU the data tier's quota did
-# not explicitly reserve. requests.cpu below is sized to the five services
+# not explicitly reserve. requests.cpu below is sized to the six services
 # that belong in this namespace, deployed or not:
-#   algot-feature-engineering   100m   (deployed today)
-#   algot-signal-aggregator     100m   (not yet deployed)
-#   algot-portfolio-manager     200m   (not yet deployed)
-#   algot-risk-management       200m   (not yet deployed)
-#   algot-execution-engine      200m   (not yet deployed)
+#   algot-feature-engineering   100m
+#   algot-signal-aggregator     100m
+#   algot-portfolio-manager     200m
+#   algot-risk-management       200m
+#   algot-execution-engine      200m
+#   algot-reconciler             50m   (added 2026-12-11: the broker/risk
+#                                       reconciler -- an HTTP-polling glue
+#                                       service with no heavy compute)
 #                               -----
-#                               800m
+#                               850m
 # Cluster allocatable is roughly 3.6 CPU after kube-system reservations;
 # algot-data's own quota already reserves 1 of those. This claims another
-# 800m, leaving ~1.8 CPU of requests headroom for algot-strategies and any
+# 850m, leaving ~1.75 CPU of requests headroom for algot-strategies and any
 # future algot-monitoring namespace -- it does not, by itself, fix the
 # absence of a quota on algot-strategies (out of scope: that namespace's
 # manifests live outside this repo).
 #
-# limits.cpu covers the sum of what the five services' own Deployments
-# already declare (500+500+1000+1000+1000=4000m) plus the Feature
+# limits.cpu covers the sum of what the six services' own Deployments
+# already declare (500+500+1000+1000+1000+300=4300m) plus the Feature
 # Engineering CronJob-free steady state; per algot-data-quota's own
 # documented position, limits are burst ceilings this cluster already runs
 # oversubscribed by design, not a reservation -- this value only stops the
 # namespace from being admitted beyond its own declared worst case, it does
-# not claim 4000m is actually free to burst into simultaneously.
+# not claim 4300m is actually free to burst into simultaneously.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -37,13 +40,13 @@ metadata:
   namespace: algot-core
 spec:
   hard:
-    requests.cpu: "800m"
-    requests.memory: 1152Mi
-    limits.cpu: "4000m"
-    limits.memory: 4352Mi
+    requests.cpu: "850m"
+    requests.memory: 1216Mi
+    limits.cpu: "4300m"
+    limits.memory: 4608Mi
     pods: "10"
     persistentvolumeclaims: "5"
-    services: "5"
+    services: "6"
     services.loadbalancers: "0"
     services.nodeports: "0"
 ---

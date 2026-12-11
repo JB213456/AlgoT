@@ -38,6 +38,7 @@ while IFS= read -r -d '' f; do
       -e "s|__EXECUTION_IMAGE__|$REG/algot-execution-engine@sha256:$ZERO|g" \
       -e "s|__PORTFOLIO_IMAGE__|$REG/algot-portfolio-manager@sha256:$ZERO|g" \
       -e "s|__AGGREGATOR_IMAGE__|$REG/algot-signal-aggregator@sha256:$ZERO|g" \
+      -e "s|__RECONCILER_IMAGE__|$REG/algot-reconciler@sha256:$ZERO|g" \
       -e 's|__DATABASE_VOLUME_OCID__|ocid1.volume.oc1.uk-london-1.placeholder|g' \
       -e 's|__OCI_NAMESPACE__|placeholderns|g' \
       -e 's|__RUN_ID__|render-check|g' \

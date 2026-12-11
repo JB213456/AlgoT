@@ -1,0 +1,36 @@
+name: Reconciler pipeline
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/reusable-ci.yml
+    with: {service: reconciler}
+  security:
+    uses: ./.github/workflows/reusable-security.yml
+    with: {service: reconciler}
+  build:
+    needs: [ci, security]
+    uses: ./.github/workflows/reusable-docker-build.yml
+    with: {service: reconciler}
+  arm64-build:
+    needs: [ci, security]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: docker build --pull --platform linux/arm64 -t algot-reconciler:arm64 Core/Reconciler
+      - run: docker run --rm --platform linux/arm64 --entrypoint python algot-reconciler:arm64 -c 'import reconciler; print(reconciler.__version__)'
+  container-security:
+    needs: build
+    uses: ./.github/workflows/reusable-container-security.yml
+    with: {service: reconciler}
+  quality-gate:
+    if: always()
+    needs: [ci, security, build, arm64-build, container-security]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ needs.ci.result }},${{ needs.security.result }},${{ needs.build.result }},${{ needs['arm64-build'].result }},${{ needs['container-security'].result }}
+        run: test "$RESULTS" = 'success,success,success,success,success'

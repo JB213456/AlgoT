@@ -1,0 +1,25 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: reconciler-isolation, namespace: algot-core}
+spec:
+  podSelector: {matchLabels: {app: algot-reconciler}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
+          podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [algot-portfolio-manager, algot-risk-management, algot-feature-engineering]}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-data}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: market-data-db-unified}}
+      ports: [{protocol: TCP, port: 8001}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [{protocol: TCP, port: 443}]

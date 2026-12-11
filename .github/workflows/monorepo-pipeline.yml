@@ -14,6 +14,7 @@ on:
       - 'kubernetes/**'
       - 'Core/Risk_Management/**'
       - 'Core/Execution_Engine/**'
+      - 'Core/Reconciler/**'
   push:
     branches: [main]
     paths:
@@ -29,6 +30,7 @@ on:
       - 'kubernetes/**'
       - 'Core/Risk_Management/**'
       - 'Core/Execution_Engine/**'
+      - 'Core/Reconciler/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -48,6 +50,7 @@ jobs:
       portfolio: ${{ steps.detect.outputs.portfolio }}
       risk: ${{ steps.detect.outputs.risk }}
       execution: ${{ steps.detect.outputs.execution }}
+      reconciler: ${{ steps.detect.outputs.reconciler }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -85,6 +88,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.execution == 'true'
     uses: ./.github/workflows/execution-pipeline.yml
+  reconciler:
+    needs: changes
+    if: needs.changes.outputs.reconciler == 'true'
+    uses: ./.github/workflows/reconciler-pipeline.yml
   system:
     needs: [changes, database, ingestion]
     if: always() && needs.changes.outputs.system == 'true' && (needs.database.result == 'success' || needs.database.result == 'skipped') && (needs.ingestion.result == 'success' || needs.ingestion.result == 'skipped')
@@ -93,7 +100,7 @@ jobs:
       prevalidated: true
   quality-gate:
     if: always()
-    needs: [changes, database, ingestion, system, features, aggregator, portfolio, risk, execution]
+    needs: [changes, database, ingestion, system, features, aggregator, portfolio, risk, execution, reconciler]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -113,6 +120,8 @@ jobs:
           RISK_RESULT: ${{ needs.risk.result }}
           EXECUTION_AFFECTED: ${{ needs.changes.outputs.execution }}
           EXECUTION_RESULT: ${{ needs.execution.result }}
+          RECONCILER_AFFECTED: ${{ needs.changes.outputs.reconciler }}
+          RECONCILER_RESULT: ${{ needs.reconciler.result }}
           DATABASE_RESULT: ${{ needs.database.result }}
           INGESTION_RESULT: ${{ needs.ingestion.result }}
           SYSTEM_RESULT: ${{ needs.system.result }}
@@ -126,3 +135,4 @@ jobs:
           test "$PORTFOLIO_AFFECTED" != true || test "$PORTFOLIO_RESULT" = success
           test "$RISK_AFFECTED" != true || test "$RISK_RESULT" = success
           test "$EXECUTION_AFFECTED" != true || test "$EXECUTION_RESULT" = success
+          test "$RECONCILER_AFFECTED" != true || test "$RECONCILER_RESULT" = success

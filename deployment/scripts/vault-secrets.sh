@@ -11,7 +11,7 @@
 #   vault-secrets.sh feature-key     create the feature API key in Vault once
 #   vault-secrets.sh sync-features   create algot-core feature and pull Secrets
 #   vault-secrets.sh core-keys       create risk/execution/portfolio/aggregator role keys once
-#   vault-secrets.sh sync-core       create algot-risk/execution/portfolio/aggregator-keys Secrets
+#   vault-secrets.sh sync-core       create algot-risk/execution/portfolio/aggregator/reconciler-keys Secrets
 #   vault-secrets.sh list            list secret names and versions (no values)
 #
 # Terraform owns the vault and its master key; it deliberately does NOT own
@@ -395,7 +395,7 @@ json.dump({"apiVersion": "v1", "kind": "Secret",
     ;;
 
   sync-core)
-    # Build the four algot-core Secrets from Vault. Role keys are shared
+    # Build the five algot-core Secrets from Vault. Role keys are shared
     # across two services' manifests on purpose (e.g. the risk-execution-key
     # the Execution Engine authenticates to Risk Management with must equal
     # Risk Management's own execution-key) -- each pair below is the same
@@ -466,6 +466,14 @@ secrets = [
         "aggregator-api-key": os.environ["AGGREGATOR_API_KEY"],
         "database-api-key": os.environ["DB_CLIENT_KEY"],
     }),
+    ("algot-reconciler-keys", {
+        "alpaca-key": os.environ["ALPACA_KEY"],
+        "alpaca-secret": os.environ["ALPACA_SECRET"],
+        "portfolio-api-key": os.environ["PORTFOLIO_API_KEY"],
+        "market-data-api-key": os.environ["DB_CLIENT_KEY"],
+        "feature-api-key": os.environ["FEATURE_KEY"],
+        "risk-reconciler-key": os.environ["RISK_RECONCILER_KEY"],
+    }),
 ]
 docs = []
 for name, data in secrets:
@@ -480,7 +488,7 @@ PY
     unset DB_CLIENT_KEY FEATURE_KEY ALPACA_KEY ALPACA_SECRET ALPACA_ACCOUNT_ID \
           RISK_PORTFOLIO_KEY RISK_RECONCILER_KEY RISK_EXECUTION_KEY RISK_OPERATOR_KEY RISK_SIGNING_KEY \
           EXECUTION_API_KEY EXECUTION_OPERATOR_KEY PORTFOLIO_API_KEY AGGREGATOR_API_KEY
-    echo "Applied algot-risk-keys, algot-execution-keys, algot-portfolio-keys, algot-aggregator-keys to algot-core."
+    echo "Applied algot-risk-keys, algot-execution-keys, algot-portfolio-keys, algot-aggregator-keys, algot-reconciler-keys to algot-core."
     ;;
 
   list)

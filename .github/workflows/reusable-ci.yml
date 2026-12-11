@@ -38,6 +38,7 @@ jobs:
             portfolio) python -m pip install -r Core/Portfolio_Manager/requirements.lock && python -m pip install --no-deps -e Core/Portfolio_Manager && python -m pip install 'pytest>=8,<10' ;;
             risk) python -m pip install -r Core/Risk_Management/requirements.lock && python -m pip install --no-deps -e Core/Risk_Management && python -m pip install 'pytest>=8,<10' 'httpx>=0.27,<1' 'hypothesis>=6,<7' ;;
             execution) python -m pip install -r Core/Execution_Engine/requirements.lock && python -m pip install --no-deps -e Core/Execution_Engine && python -m pip install 'pytest>=8,<10' ;;
+            reconciler) python -m pip install -r Core/Reconciler/requirements.lock && python -m pip install --no-deps -e Core/Reconciler && python -m pip install 'pytest>=8,<10' ;;
             *) echo 'Unsupported service' >&2; exit 1 ;;
           esac
       - name: Shared lint and syntax checks
@@ -53,6 +54,7 @@ jobs:
             portfolio) DIRS=(Core/Portfolio_Manager/portfolio_manager Core/Portfolio_Manager/tests Core/Portfolio_Manager/benchmarks) ;;
             risk) DIRS=(Core/Risk_Management/risk_management Core/Risk_Management/tests) ;;
             execution) DIRS=(Core/Execution_Engine/execution_engine Core/Execution_Engine/tests) ;;
+            reconciler) DIRS=(Core/Reconciler/reconciler Core/Reconciler/tests) ;;
           esac
           python -m compileall -q "${DIRS[@]}"
           ruff check --select E4,E7,E9,F --ignore E741 "${DIRS[@]}"
@@ -80,11 +82,17 @@ jobs:
             portfolio) python -m pytest -q Core/Portfolio_Manager/tests ;;
             risk) python -m pytest -q Core/Risk_Management/tests ;;
             execution) python -m pytest -q Core/Execution_Engine/tests ;;
+            reconciler) python -m pytest -q Core/Reconciler/tests ;;
           esac
       - name: Validate Portfolio Manager manifests
-        if: inputs.service == 'portfolio' || inputs.service == 'risk' || inputs.service == 'execution'
+        if: inputs.service == 'portfolio' || inputs.service == 'risk' || inputs.service == 'execution' || inputs.service == 'reconciler'
         run: |
           python -m pip install 'PyYAML==6.0.3'
-          if [ "${{ inputs.service }}" = risk ]; then DIR=kubernetes/risk; elif [ "${{ inputs.service }}" = execution ]; then DIR=kubernetes/execution; else DIR=kubernetes/portfolio; fi
+          case "${{ inputs.service }}" in
+            risk) DIR=kubernetes/risk ;;
+            execution) DIR=kubernetes/execution ;;
+            reconciler) DIR=kubernetes/reconciler ;;
+            *) DIR=kubernetes/portfolio ;;
+          esac
           python deployment/scripts/validate-k8s-manifests.py "$DIR" kubernetes/networking
           python deployment/scripts/validate-k8s-security.py "$DIR"

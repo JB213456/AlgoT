@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 
-FUTURE_SERVICES = {'features': 'Core/Feature_Engineering', 'aggregator': 'Core/Signal_Aggregator', 'portfolio': 'Core/Portfolio_Manager', 'risk': 'Core/Risk_Management', 'execution': 'Core/Execution_Engine'}
+FUTURE_SERVICES = {'features': 'Core/Feature_Engineering', 'aggregator': 'Core/Signal_Aggregator', 'portfolio': 'Core/Portfolio_Manager', 'risk': 'Core/Risk_Management', 'execution': 'Core/Execution_Engine', 'reconciler': 'Core/Reconciler'}
 
 
 def classify(paths: list[str], active_future: set[str] | None = None) -> dict[str, bool]:

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Deploy Risk Management, Execution Engine, Portfolio Manager and Signal
-# Aggregator to algot-core by signed ARM64 digest. Mirrors
-# deploy-features.sh's verify-then-apply shape; run after:
+# Deploy Risk Management, Execution Engine, Portfolio Manager, Signal
+# Aggregator and the Reconciler to algot-core by signed ARM64 digest.
+# Mirrors deploy-features.sh's verify-then-apply shape; run after:
 #   vault-secrets.sh core-keys   (once)
-#   vault-secrets.sh sync-core   (creates the four role-key Secrets)
+#   vault-secrets.sh sync-core   (creates the five role-key Secrets)
 #   a reviewed policy applied as the algot-risk-policy ConfigMap (operator
 #   step -- this script does not touch it, since changing Risk Management's
 #   policy is a decision, not a deploy mechanic)
@@ -30,7 +30,8 @@ RISK_IMAGE="$(python3 -c "import json;print(json.load(open('$DIGEST_FILE'))['ris
 EXECUTION_IMAGE="$(python3 -c "import json;print(json.load(open('$DIGEST_FILE'))['execution-engine'])")"
 PORTFOLIO_IMAGE="$(python3 -c "import json;print(json.load(open('$DIGEST_FILE'))['portfolio-manager'])")"
 AGGREGATOR_IMAGE="$(python3 -c "import json;print(json.load(open('$DIGEST_FILE'))['signal-aggregator'])")"
-for img in "$RISK_IMAGE" "$EXECUTION_IMAGE" "$PORTFOLIO_IMAGE" "$AGGREGATOR_IMAGE"; do
+RECONCILER_IMAGE="$(python3 -c "import json;print(json.load(open('$DIGEST_FILE'))['reconciler'])")"
+for img in "$RISK_IMAGE" "$EXECUTION_IMAGE" "$PORTFOLIO_IMAGE" "$AGGREGATOR_IMAGE" "$RECONCILER_IMAGE"; do
   [[ "$img" == *@sha256:* ]] || { echo "FATAL: $img must use a digest" >&2; exit 1; }
 done
 
@@ -51,7 +52,7 @@ printf '%s' "$TOKEN" | DOCKER_CONFIG="$WORK" docker login "$REGISTRY" \
   -u "${OCIR_NS}/${USER_NAME}" --password-stdin >/dev/null
 unset TOKEN
 
-for img in "$RISK_IMAGE" "$EXECUTION_IMAGE" "$PORTFOLIO_IMAGE" "$AGGREGATOR_IMAGE"; do
+for img in "$RISK_IMAGE" "$EXECUTION_IMAGE" "$PORTFOLIO_IMAGE" "$AGGREGATOR_IMAGE" "$RECONCILER_IMAGE"; do
   echo "==> Verifying $img"
   DOCKER_CONFIG="$WORK" cosign verify --key "$COSIGN_PUB" "$img" >/dev/null
   ARCH="$(DOCKER_CONFIG="$WORK" docker buildx imagetools inspect "$img" --format '{{.Image.Architecture}}')"
@@ -96,9 +97,20 @@ sed "s|__AGGREGATOR_IMAGE__|$AGGREGATOR_IMAGE|g" "$K8S_DIR/aggregator/deployment
 kubectl apply -f "$WORK/aggregator-deployment.yaml"
 kubectl -n "$NS" rollout status deployment/algot-signal-aggregator --timeout=300s
 
+# Deployed last: it is the one component the other four depend on actually
+# receiving real state from (see Core/Reconciler/README.md), so there is no
+# point bringing it up before they can be reached.
+kubectl apply -f "$K8S_DIR/reconciler/default-deny.yaml"
+kubectl apply -f "$K8S_DIR/reconciler/networkpolicy.yaml"
+kubectl apply -f "$K8S_DIR/reconciler/service.yaml"
+sed "s|__RECONCILER_IMAGE__|$RECONCILER_IMAGE|g" "$K8S_DIR/reconciler/deployment.yaml" > "$WORK/reconciler-deployment.yaml"
+kubectl apply -f "$WORK/reconciler-deployment.yaml"
+kubectl -n "$NS" rollout status deployment/algot-reconciler --timeout=300s
+
 echo
 echo "Deployed:"
 echo "  risk-management:    $RISK_IMAGE"
 echo "  execution-engine:   $EXECUTION_IMAGE"
 echo "  portfolio-manager:  $PORTFOLIO_IMAGE"
 echo "  signal-aggregator:  $AGGREGATOR_IMAGE"
+echo "  reconciler:         $RECONCILER_IMAGE"

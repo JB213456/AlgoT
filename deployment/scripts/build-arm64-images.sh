@@ -95,6 +95,7 @@ ALL_SERVICES=(
   "execution-engine:$REPO_ROOT/Core/Execution_Engine:Dockerfile:python -c 'import execution_engine, execution_engine.api; print(\"ok\")'"
   "portfolio-manager:$REPO_ROOT/Core/Portfolio_Manager:Dockerfile:python -c 'import portfolio_manager, portfolio_manager.api; print(\"ok\")'"
   "signal-aggregator:$REPO_ROOT/Core/Signal_Aggregator:Dockerfile:python -c 'import signal_aggregator, signal_aggregator.api; print(\"ok\")'"
+  "reconciler:$REPO_ROOT/Core/Reconciler:Dockerfile:python -c 'import reconciler, reconciler.app; print(\"ok\")'"
   "toolbox:$REPO_ROOT/deployment/toolbox:Dockerfile:python -c 'print(\"ok\")'"
 )
 
@@ -112,7 +113,7 @@ else
       fi
     done
     [[ $found -eq 1 ]] || {
-      echo "FATAL: unknown service '$want'. Known: database ingestion feature-engineering risk-management execution-engine portfolio-manager signal-aggregator toolbox" >&2
+      echo "FATAL: unknown service '$want'. Known: database ingestion feature-engineering risk-management execution-engine portfolio-manager signal-aggregator reconciler toolbox" >&2
       exit 1
     }
   done

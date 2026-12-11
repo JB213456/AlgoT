@@ -17,7 +17,7 @@ jobs:
         env:
           SERVICE: ${{ inputs.service }}
         run: |
-          case "$SERVICE" in database) DIR=Data/Database ;; ingestion) DIR=Data/Data_Ingestion ;; features) DIR=Core/Feature_Engineering ;; aggregator) DIR=Core/Signal_Aggregator ;; portfolio) DIR=Core/Portfolio_Manager ;; risk) DIR=Core/Risk_Management ;; execution) DIR=Core/Execution_Engine ;; *) exit 1 ;; esac
+          case "$SERVICE" in database) DIR=Data/Database ;; ingestion) DIR=Data/Data_Ingestion ;; features) DIR=Core/Feature_Engineering ;; aggregator) DIR=Core/Signal_Aggregator ;; portfolio) DIR=Core/Portfolio_Manager ;; risk) DIR=Core/Risk_Management ;; execution) DIR=Core/Execution_Engine ;; reconciler) DIR=Core/Reconciler ;; *) exit 1 ;; esac
           test ! -e "$DIR/Strategies"
           IMAGE="algot-$SERVICE:${{ github.sha }}"
           if [ "$SERVICE" = features ]; then IMAGE="algot-feature-engineering:${{ github.sha }}"; fi
