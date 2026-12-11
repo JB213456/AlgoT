@@ -239,5 +239,17 @@ variable "backup_bucket_name" {
 variable "container_repositories" {
   description = "Private OCIR repositories to create."
   type        = list(string)
-  default     = ["algot-database", "algot-ingestion", "algot-toolbox"]
+  # execution-engine/feature-engineering/portfolio-manager/reconciler/
+  # risk-management/signal-aggregator were never added here when those
+  # services were built, so their first docker push auto-created them in
+  # the tenancy root compartment instead -- outside this module, and
+  # outside what registry-gc.sh's compartment-scoped scan could see
+  # (found live, 2026-12-11; moved into this compartment and imported into
+  # this resource to match).
+  default = [
+    "algot-database", "algot-ingestion", "algot-toolbox",
+    "algot-execution-engine", "algot-feature-engineering",
+    "algot-portfolio-manager", "algot-reconciler",
+    "algot-risk-management", "algot-signal-aggregator",
+  ]
 }
