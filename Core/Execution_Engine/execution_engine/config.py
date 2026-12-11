@@ -25,9 +25,14 @@ class Settings:
         if os.getenv("EXECUTION_MODE", "paper") != "paper" or os.getenv("EXECUTION_LIVE_ENABLED", "false").lower() != "false":
             raise ValueError("live trading is unavailable")
         values = {k: os.getenv(v, "") for k, v in (("broker_key", "ALPACA_TRADING_KEY"), ("broker_secret", "ALPACA_TRADING_SECRET"), ("risk_key", "RISK_EXECUTION_KEY"), ("inbound_key", "EXECUTION_API_KEY"), ("risk_url", "RISK_URL"), ("operator_key", "EXECUTION_OPERATOR_KEY"))}
+        # broker_key is issued by Alpaca, which uses short, fixed-format key
+        # IDs (~20-26 chars) we have no control over -- only the secrets we
+        # generate ourselves are length-gated. All five must still be
+        # present and pairwise distinct.
         keys = ("broker_key", "broker_secret", "risk_key", "inbound_key", "operator_key")
-        if any(len(values[k]) < 32 for k in keys) or len(set(values[k] for k in keys)) != len(keys):
-            raise ValueError("five distinct injected credentials of at least 32 characters required")
+        generated_keys = ("broker_secret", "risk_key", "inbound_key", "operator_key")
+        if not values["broker_key"] or any(len(values[k]) < 32 for k in generated_keys) or len(set(values[k] for k in keys)) != len(keys):
+            raise ValueError("five distinct injected credentials required (broker_key non-empty, others at least 32 characters)")
         parsed = urlparse(values["risk_url"])
         if parsed.scheme not in ("http", "https") or parsed.hostname != "algot-risk-management.algot-core.svc" or parsed.port not in (None, 8080) or parsed.username or parsed.password or parsed.path not in ("", "/"):
             raise ValueError("risk endpoint must be the cluster Risk service")

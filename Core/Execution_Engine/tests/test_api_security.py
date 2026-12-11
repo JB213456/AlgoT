@@ -31,6 +31,23 @@ async def test_api_auth_and_paper_limit(tmp_path):
         assert (await client.post("/v1/controls/suspend", headers={"X-API-Key": "o" * 32})).status_code == 200
 
 
+def test_real_length_broker_key_accepted(monkeypatch):
+    # Alpaca issues short, fixed-format key IDs (~20-26 chars) that we have
+    # no control over -- only the secrets we generate ourselves must be
+    # >=32 chars and pairwise distinct.
+    for name, value in {"EXECUTION_MODE": "paper", "EXECUTION_LIVE_ENABLED": "false", "ALPACA_TRADING_KEY": "PK" + "b" * 18, "ALPACA_TRADING_SECRET": "s" * 32, "RISK_EXECUTION_KEY": "r" * 32, "EXECUTION_API_KEY": "i" * 32, "EXECUTION_OPERATOR_KEY": "o" * 32, "RISK_URL": "http://algot-risk-management.algot-core.svc:8080"}.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings.from_env()
+    assert settings.broker_key == "PK" + "b" * 18
+
+
+def test_empty_broker_key_still_rejected(monkeypatch):
+    for name, value in {"EXECUTION_MODE": "paper", "EXECUTION_LIVE_ENABLED": "false", "ALPACA_TRADING_KEY": "", "ALPACA_TRADING_SECRET": "s" * 32, "RISK_EXECUTION_KEY": "r" * 32, "EXECUTION_API_KEY": "i" * 32, "EXECUTION_OPERATOR_KEY": "o" * 32, "RISK_URL": "http://algot-risk-management.algot-core.svc:8080"}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="five distinct injected credentials"):
+        Settings.from_env()
+
+
 def test_live_configuration_rejected(monkeypatch):
     monkeypatch.setenv("EXECUTION_MODE", "live")
     with pytest.raises(ValueError, match="live trading"):
