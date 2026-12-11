@@ -38,6 +38,14 @@
 # oversubscribed by design, not a reservation -- this value only stops the
 # namespace from being admitted beyond its own declared worst case, it does
 # not claim 4300m is actually free to burst into simultaneously.
+#
+# Found live, 2026-12-11: sizing requests.cpu/memory to exactly the six
+# steady-state Deployments left zero headroom for any one-off Job in this
+# namespace -- algot-portfolio-scheduled-rebalance (50m/64Mi request,
+# 200m/128Mi limit) could never schedule while all six services are
+# running, which is always. Added that one job's footprint as headroom;
+# CronJobs here use concurrencyPolicy: Forbid, so only one needs to fit
+# at a time.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -45,10 +53,10 @@ metadata:
   namespace: algot-core
 spec:
   hard:
-    requests.cpu: "850m"
-    requests.memory: 1280Mi
-    limits.cpu: "4300m"
-    limits.memory: 4864Mi
+    requests.cpu: "900m"
+    requests.memory: 1344Mi
+    limits.cpu: "4500m"
+    limits.memory: 4992Mi
     pods: "10"
     persistentvolumeclaims: "5"
     services: "6"
