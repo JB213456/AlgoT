@@ -7,18 +7,27 @@ additions/removals should go through the database directly.
 """
 from __future__ import annotations
 
-# Core equities (100) - standard group
+# Core equities (100, + 40 added for cross-sectional universe widening -
+# see MomentumResidual/AdaptiveTrend improvement work) - standard group
 EQUITIES: list[str] = [
     "AAPL", "MSFT", "NVDA", "AMD", "AVGO", "ORCL", "CRM", "ADBE", "IBM", "INTC",
     "QCOM", "MU", "AMAT", "LRCX", "KLAC", "TXN", "ADI", "MRVL", "ON", "MCHP",
+    "CSCO", "NOW", "PANW", "SNPS", "CDNS",
     "JPM", "BAC", "GS", "MS", "WFC", "C", "BLK", "SCHW", "V", "MA",
+    "AXP", "PNC", "USB", "TFC", "COF",
     "UNH", "JNJ", "LLY", "ABBV", "MRK", "PFE", "AMGN", "GILD", "TMO", "ABT",
+    "BMY", "CVS", "MDT", "ISRG", "SYK",
     "XOM", "CVX", "COP", "SLB", "EOG", "OXY", "MPC", "VLO", "PSX", "HAL",
+    "WMB", "KMI", "OKE", "BKR", "DVN",
     "AMZN", "TSLA", "HD", "LOW", "NKE", "SBUX", "MCD", "BKNG", "F", "GM",
+    "TJX", "DG", "YUM", "CMG", "EL",
     "KO", "PEP", "PG", "COST", "WMT", "CL", "MDLZ", "KMB", "GIS", "KHC",
     "CAT", "DE", "HON", "GE", "RTX", "LMT", "BA", "UPS", "FDX", "UNP",
+    "MMM", "ITW", "EMR", "NOC", "GD",
     "META", "GOOGL", "NFLX", "DIS", "T", "VZ", "TMUS", "CMCSA", "CHTR", "EA",
+    "PARA", "WBD", "OMC", "FOXA", "LYV",
     "LIN", "APD", "FCX", "NEM", "NUE", "NEE", "DUK", "SO", "AMT", "PLD",
+    "SHW", "ECL", "D", "EXC", "SRE",
 ]
 BENCHMARK_ETFS: list[str] = ["SPY", "QQQ", "IWM", "DIA"]
 SECTOR_ETFS: list[str] = ["XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLC", "XLB", "XLU", "XLRE"]
