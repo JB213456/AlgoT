@@ -13,7 +13,12 @@ class Reader(Protocol):
 
 
 class MarketDataClient:
-    def __init__(self, url: str, api_key: str, timeout: float = 30.0, max_rows: int = 250000):
+    # 30.0 wasn't enough margin under real market-data-db lock contention
+    # (observed live, 2026-12-11): a slow write holding its single-writer
+    # lock can make a read wait past 30s even though the server is healthy,
+    # not hung -- same cause and same fix as the Reconciler's own client
+    # timeout (Core/Reconciler/reconciler/market.py).
+    def __init__(self, url: str, api_key: str, timeout: float = 45.0, max_rows: int = 250000):
         if not url.startswith(("http://", "https://")):
             raise ValueError("market_data_url must be HTTP(S)")
         self.client = httpx.Client(base_url=url.rstrip("/"), timeout=timeout,
