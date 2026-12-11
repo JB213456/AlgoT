@@ -45,7 +45,14 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
-      activeDeadlineSeconds: 1800
+      # Observed live: under concurrent load from an algot-strategies sweep
+      # job, 172 symbols at concurrency 5 made it through only ~17 in 11
+      # minutes (market_data_db cooldown lookups hitting connection
+      # failures under contention) -- 1800s was not enough margin even
+      # though this phase is normally fast on an idle cluster. This job
+      # runs off-hours and concurrencyPolicy: Forbid already prevents
+      # pile-up, so there's no cost to giving it more room.
+      activeDeadlineSeconds: 5400
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
