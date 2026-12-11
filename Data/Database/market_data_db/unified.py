@@ -86,23 +86,23 @@ def _prepared_table(spec: DatasetSpec, records: RecordsLike, provider: str, sour
         df["ingested_at"] = now_utc()
     if "raw" not in df:
         df["raw"] = None
-    for field in spec.schema:
-        if field.name not in df:
-            raise ValueError(f"missing required column '{field.name}' for {spec.name.value}")
-        if pa.types.is_timestamp(field.type):
-            df[field.name] = parse_utc_series(df[field.name])
-        elif pa.types.is_date32(field.type):
-            df[field.name] = parse_utc_series(df[field.name]).dt.date
+    for col_field in spec.schema:
+        if col_field.name not in df:
+            raise ValueError(f"missing required column '{col_field.name}' for {spec.name.value}")
+        if pa.types.is_timestamp(col_field.type):
+            df[col_field.name] = parse_utc_series(df[col_field.name])
+        elif pa.types.is_date32(col_field.type):
+            df[col_field.name] = parse_utc_series(df[col_field.name]).dt.date
     return pa.Table.from_pandas(df[[f.name for f in spec.schema]], schema=spec.schema, preserve_index=False)
 
 
 def _storage_table(table: pa.Table, spec: DatasetSpec) -> pa.Table:
     arrays = []
-    for field in spec.schema:
-        col = table.column(field.name)
-        if pa.types.is_timestamp(field.type):
+    for col_field in spec.schema:
+        col = table.column(col_field.name)
+        if pa.types.is_timestamp(col_field.type):
             values = pc.cast(col, pa.int64())
-            if field.type.unit == "us":
+            if col_field.type.unit == "us":
                 values = pc.multiply(values, 1000)
             arrays.append(values)
         else:
