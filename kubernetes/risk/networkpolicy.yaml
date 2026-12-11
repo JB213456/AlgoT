@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: risk-isolation, namespace: algot-core}
+spec:
+  podSelector: {matchLabels: {app: algot-risk-management}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
+          podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [algot-portfolio-manager, algot-execution-engine, algot-risk-reconciler]}
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]

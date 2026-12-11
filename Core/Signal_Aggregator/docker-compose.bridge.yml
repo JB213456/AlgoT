@@ -1,0 +1,32 @@
+# Local bridge for the existing Strategies Docker Compose signal volume.
+# Start only after the strategy volume exists and the market DB port-forward is up.
+services:
+  aggregator:
+    image: algot-signal-aggregator:local
+    build: .
+    restart: unless-stopped
+    env_file: ${AGGREGATOR_ENV_FILE:-.env}
+    environment:
+      AGGREGATOR_DB_PATH: /data/aggregator.sqlite3
+      AGGREGATOR_SIGNAL_DIR: /signals
+      MARKET_DATA_DB_URL: http://host.docker.internal:18001
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [algot-db-net]
+    volumes:
+      - aggregator_state:/data
+      - strategy_signals:/signals:ro
+    ports: ["127.0.0.1:18080:8080"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 0.5
+networks:
+  algot-db-net:
+    external: true
+volumes:
+  aggregator_state:
+  strategy_signals:
+    external: true
+    name: ${STRATEGY_SIGNAL_VOLUME:-strategies_strategies_signals}

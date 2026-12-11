@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-signal-aggregator, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-signal-aggregator}
+  template:
+    metadata:
+      labels: {app: algot-signal-aggregator}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: aggregator
+          image: __AGGREGATOR_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: AGGREGATOR_DB_PATH, value: /data/aggregator.sqlite3}
+            - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
+            - name: AGGREGATOR_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-aggregator-keys, key: aggregator-api-key}}
+            - name: MARKET_DATA_DB_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-aggregator-keys, key: database-api-key}}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: state, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: algot-signal-aggregator-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
