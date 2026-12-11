@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-execution-engine, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-execution-engine}
+  template:
+    metadata:
+      labels: {app: algot-execution-engine}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: execution
+          image: __EXECUTION_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: EXECUTION_MODE, value: paper}
+            - {name: EXECUTION_LIVE_ENABLED, value: "false"}
+            - {name: EXECUTION_PAPER_ENABLED, value: "true"}
+            - {name: EXECUTION_DB_PATH, value: /data/execution.sqlite3}
+            - {name: ALPACA_TRADING_URL, value: "https://paper-api.alpaca.markets"}
+            - {name: RISK_URL, value: "http://algot-risk-management.algot-core.svc:8080"}
+            - {name: MARKET_DATA_URL, value: "http://market-data-db-unified.algot-data.svc:8001"}
+            - {name: EXECUTION_MAX_SLIPPAGE_BPS, value: "20"}
+            - {name: ALPACA_TRADING_KEY, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: alpaca-key}}}
+            - {name: ALPACA_TRADING_SECRET, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: alpaca-secret}}}
+            - {name: ALPACA_ACCOUNT_ID, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: alpaca-account-id}}}
+            - {name: RISK_EXECUTION_KEY, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: risk-execution-key}}}
+            - {name: EXECUTION_API_KEY, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: execution-api-key}}}
+            - {name: EXECUTION_OPERATOR_KEY, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: operator-key}}}
+            - {name: MARKET_DATA_API_KEY, valueFrom: {secretKeyRef: {name: algot-execution-keys, key: market-data-api-key}}}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: 1000m, memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: state, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: algot-execution-engine-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

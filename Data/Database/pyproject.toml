@@ -1,0 +1,24 @@
+[project]
+name = "market-data-db"
+version = "0.1.0"
+description = "Unified DuckDB market data store for AlgoT"
+requires-python = ">=3.10"
+dependencies = [
+    "duckdb>=1.0",
+    "pyarrow>=16.0",
+    "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-benchmark>=4.0"]
+server = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["market_data_db*", "server*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

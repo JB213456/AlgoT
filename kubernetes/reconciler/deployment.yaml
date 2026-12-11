@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-reconciler, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-reconciler}
+  template:
+    metadata:
+      labels: {app: algot-reconciler}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: reconciler
+          image: __RECONCILER_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: ALPACA_TRADING_URL, value: "https://paper-api.alpaca.markets"}
+            - {name: PORTFOLIO_URL, value: "http://algot-portfolio-manager.algot-core.svc:8080"}
+            - {name: MARKET_DATA_URL, value: "http://market-data-db-unified.algot-data.svc:8001"}
+            - {name: FEATURE_URL, value: "http://algot-feature-engineering.algot-core.svc:8080"}
+            - {name: RISK_URL, value: "http://algot-risk-management.algot-core.svc:8080"}
+            - {name: RECONCILER_POLL_SECONDS, value: "60"}
+            - {name: ALPACA_TRADING_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: alpaca-key}}}
+            - {name: ALPACA_TRADING_SECRET, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: alpaca-secret}}}
+            - {name: PORTFOLIO_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: portfolio-api-key}}}
+            - {name: MARKET_DATA_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: market-data-api-key}}}
+            - {name: FEATURE_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: feature-api-key}}}
+            - {name: RISK_RECONCILER_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: risk-reconciler-key}}}
+          # 64Mi/256Mi OOMKilled it in production: a cycle's point-in-time
+          # bars/features response bodies for several symbols plus json
+          # parsing overhead exceed that comfortably.
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 300m, memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+          # Same lesson as Feature Engineering's probe fix: the 1s kubelet
+          # default is too tight when the single uvicorn worker shares its
+          # event loop/GIL with a background thread doing real HTTP calls
+          # under a 300m CPU limit -- that starved even /health/live.
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30, timeoutSeconds: 5}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

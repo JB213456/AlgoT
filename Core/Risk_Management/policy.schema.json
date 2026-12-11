@@ -1,0 +1,263 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_order_value": {
+      "exclusiveMinimum": 0,
+      "title": "Max Order Value",
+      "type": "number"
+    },
+    "max_position_value": {
+      "exclusiveMinimum": 0,
+      "title": "Max Position Value",
+      "type": "number"
+    },
+    "max_position_quantity": {
+      "exclusiveMinimum": 0,
+      "title": "Max Position Quantity",
+      "type": "number"
+    },
+    "max_gross_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Gross Fraction",
+      "type": "number"
+    },
+    "max_net_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Net Fraction",
+      "type": "number"
+    },
+    "max_symbol_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Symbol Fraction",
+      "type": "number"
+    },
+    "max_sector_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Sector Fraction",
+      "type": "number"
+    },
+    "max_asset_class_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Asset Class Fraction",
+      "type": "number"
+    },
+    "max_strategy_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Strategy Fraction",
+      "type": "number"
+    },
+    "max_leverage": {
+      "minimum": 1,
+      "title": "Max Leverage",
+      "type": "number"
+    },
+    "max_daily_loss_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Daily Loss Fraction",
+      "type": "number"
+    },
+    "max_weekly_loss_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Weekly Loss Fraction",
+      "type": "number"
+    },
+    "max_drawdown_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Drawdown Fraction",
+      "type": "number"
+    },
+    "max_strategy_drawdown_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Strategy Drawdown Fraction",
+      "type": "number"
+    },
+    "min_daily_volume": {
+      "exclusiveMinimum": 0,
+      "title": "Min Daily Volume",
+      "type": "number"
+    },
+    "min_volume_ratio": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Min Volume Ratio",
+      "type": "number"
+    },
+    "max_participation_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Participation Fraction",
+      "type": "number"
+    },
+    "max_spread_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Spread Fraction",
+      "type": "number"
+    },
+    "max_slippage_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Slippage Fraction",
+      "type": "number"
+    },
+    "max_liquidation_days": {
+      "exclusiveMinimum": 0,
+      "title": "Max Liquidation Days",
+      "type": "number"
+    },
+    "max_market_age_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Max Market Age Seconds",
+      "type": "integer"
+    },
+    "max_account_age_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Max Account Age Seconds",
+      "type": "integer"
+    },
+    "max_approval_seconds": {
+      "exclusiveMinimum": 0,
+      "maximum": 300,
+      "title": "Max Approval Seconds",
+      "type": "integer"
+    },
+    "max_heartbeat_age_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Max Heartbeat Age Seconds",
+      "type": "integer"
+    },
+    "required_services": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Required Services",
+      "type": "array"
+    },
+    "max_annual_volatility": {
+      "exclusiveMinimum": 0,
+      "title": "Max Annual Volatility",
+      "type": "number"
+    },
+    "max_abs_beta": {
+      "exclusiveMinimum": 0,
+      "title": "Max Abs Beta",
+      "type": "number"
+    },
+    "max_var_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Var Fraction",
+      "type": "number"
+    },
+    "max_expected_shortfall_fraction": {
+      "exclusiveMinimum": 0,
+      "title": "Max Expected Shortfall Fraction",
+      "type": "number"
+    },
+    "max_correlation": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Correlation",
+      "type": "number"
+    },
+    "max_factor_exposure": {
+      "exclusiveMinimum": 0,
+      "title": "Max Factor Exposure",
+      "type": "number"
+    },
+    "max_stress_loss_fraction": {
+      "exclusiveMinimum": 0,
+      "maximum": 1,
+      "title": "Max Stress Loss Fraction",
+      "type": "number"
+    },
+    "allowed_asset_classes": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Asset Classes",
+      "type": "array"
+    },
+    "allowed_symbols": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Symbols",
+      "type": "array"
+    },
+    "allowed_strategies": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Allowed Strategies",
+      "type": "array"
+    },
+    "allow_short": {
+      "const": false,
+      "title": "Allow Short",
+      "type": "boolean"
+    },
+    "reduction_policy": {
+      "enum": [
+        "block_all",
+        "manual_reduce_only"
+      ],
+      "title": "Reduction Policy",
+      "type": "string"
+    },
+    "allow_emergency_liquidation": {
+      "const": false,
+      "default": false,
+      "title": "Allow Emergency Liquidation",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "max_order_value",
+    "max_position_value",
+    "max_position_quantity",
+    "max_gross_fraction",
+    "max_net_fraction",
+    "max_symbol_fraction",
+    "max_sector_fraction",
+    "max_asset_class_fraction",
+    "max_strategy_fraction",
+    "max_leverage",
+    "max_daily_loss_fraction",
+    "max_weekly_loss_fraction",
+    "max_drawdown_fraction",
+    "max_strategy_drawdown_fraction",
+    "min_daily_volume",
+    "min_volume_ratio",
+    "max_participation_fraction",
+    "max_spread_fraction",
+    "max_slippage_fraction",
+    "max_liquidation_days",
+    "max_market_age_seconds",
+    "max_account_age_seconds",
+    "max_approval_seconds",
+    "max_heartbeat_age_seconds",
+    "required_services",
+    "max_annual_volatility",
+    "max_abs_beta",
+    "max_var_fraction",
+    "max_expected_shortfall_fraction",
+    "max_correlation",
+    "max_factor_exposure",
+    "max_stress_loss_fraction",
+    "allowed_asset_classes",
+    "allowed_symbols",
+    "allowed_strategies",
+    "allow_short",
+    "reduction_policy"
+  ],
+  "title": "Limits",
+  "type": "object"
+}

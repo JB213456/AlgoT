@@ -1,0 +1,18 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: aggregator-isolation, namespace: algot-core}
+spec:
+  podSelector: {matchLabels: {app: algot-signal-aggregator}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-data}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: market-data-db-unified}}
+      ports: [{protocol: TCP, port: 8001}]

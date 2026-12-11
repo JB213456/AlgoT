@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-portfolio-manager, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-portfolio-manager}
+  template:
+    metadata:
+      labels: {app: algot-portfolio-manager}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: portfolio
+          image: __PORTFOLIO_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: PORTFOLIO_DB_PATH, value: /data/portfolio.sqlite3}
+            - {name: AGGREGATOR_URL, value: "http://algot-signal-aggregator.algot-core.svc.cluster.local:8080"}
+            - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
+            - {name: FEATURE_URL, value: "http://algot-feature-engineering.algot-core.svc.cluster.local:8080"}
+            - {name: RISK_URL, value: "http://algot-risk-management.algot-core.svc.cluster.local:8080"}
+            - {name: PORTFOLIO_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: portfolio-api-key}}}
+            - {name: AGGREGATOR_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: aggregator-api-key}}}
+            - {name: MARKET_DATA_DB_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: database-api-key}}}
+            - {name: FEATURE_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: feature-api-key}}}
+            - {name: RISK_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: risk-api-key}}}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: 1000m, memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: state, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: algot-portfolio-manager-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

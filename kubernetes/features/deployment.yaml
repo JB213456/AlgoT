@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: algot-feature-engineering
+  namespace: algot-core
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-feature-engineering}
+  template:
+    metadata:
+      labels: {app: algot-feature-engineering}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: features
+          image: __FEATURES_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
+            - name: MARKET_DATA_DB_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-feature-keys, key: database-api-key}}
+            - name: FEATURE_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-feature-keys, key: feature-api-key}}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 768Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: cache, mountPath: /tmp}]
+          # /health/ready makes a live cross-namespace call to market-data-db-unified
+          # (feature_engineering/api.py); the 1s kubelet default timeout flapped this
+          # pod NotReady roughly every 100s for its whole 10-day run even though the
+          # app was healthy, which starves its Service of any endpoint to route to.
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes: [{name: cache, emptyDir: {sizeLimit: 256Mi}}]

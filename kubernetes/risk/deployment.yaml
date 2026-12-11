@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-risk-management, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-risk-management}
+  template:
+    metadata:
+      labels: {app: algot-risk-management}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: risk
+          image: __RISK_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: RISK_DB_PATH, value: /data/risk.sqlite3}
+            - {name: RISK_POLICY_PATH, value: /etc/risk/policy.json}
+            - {name: RISK_PORTFOLIO_KEY, valueFrom: {secretKeyRef: {name: algot-risk-keys, key: portfolio-key}}}
+            - {name: RISK_RECONCILER_KEY, valueFrom: {secretKeyRef: {name: algot-risk-keys, key: reconciler-key}}}
+            - {name: RISK_EXECUTION_KEY, valueFrom: {secretKeyRef: {name: algot-risk-keys, key: execution-key}}}
+            - {name: RISK_OPERATOR_KEY, valueFrom: {secretKeyRef: {name: algot-risk-keys, key: operator-key}}}
+            - {name: RISK_SIGNING_KEY, valueFrom: {secretKeyRef: {name: algot-risk-keys, key: signing-key}}}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: 1000m, memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: state, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+            - {name: policy, mountPath: /etc/risk, readOnly: true}
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: algot-risk-management-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: policy
+          configMap: {name: algot-risk-policy}
