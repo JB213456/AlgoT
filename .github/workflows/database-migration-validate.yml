@@ -30,6 +30,6 @@ jobs:
           cache: pip
           cache-dependency-path: Data/Database/constraints.lock
       - name: Install the Database package
-        run: python -m pip install -c Data/Database/constraints.lock -e './Data/Database[server,dev]'
+        run: python -m pip install -c Data/Database/constraints.lock -e './Data/Database[server,dev]' httpx httpx2
       - name: Test schema, storage, and backup restore
         run: cd Data/Database && python -m pytest tests --ignore=tests/integration -q
