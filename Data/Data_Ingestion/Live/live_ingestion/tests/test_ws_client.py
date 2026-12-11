@@ -29,6 +29,13 @@ class _FakeStream:
 
         self._run_forever = _run_forever
 
+        self.dispatched: list = []
+
+        async def _dispatch(msg):
+            self.dispatched.append(msg)
+
+        self._dispatch = _dispatch
+
     def _record(self, name, handler, *symbols):
         self.subscribed[name] = (handler, symbols)
 
@@ -173,6 +180,40 @@ async def test_close_stops_the_stream_and_marks_stopped():
 
     assert client._stream.stopped is True
     assert health.state == ConnectionState.STOPPED
+
+
+def test_symbols_beyond_ws_max_are_not_subscribed():
+    symbols = tuple(f"SYM{i}" for i in range(5))
+    settings = _settings(symbols=symbols, subscriptions=frozenset({"trades"}), ws_max_symbols=3)
+    health = ConnectionHealth(name="ws")
+    client = _client(settings, health)
+
+    assert client._stream.subscribed["trades"][1] == ("SYM0", "SYM1", "SYM2")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wrapper_marks_health_error_on_control_channel_error():
+    settings = _settings()
+    health = ConnectionHealth(name="ws")
+    client = _client(settings, health)
+
+    await client._stream._dispatch({"T": "error", "msg": "symbol limit exceeded", "code": 405})
+
+    assert health.state == ConnectionState.ERROR
+    assert "symbol limit exceeded" in health.last_error
+    assert client._stream.dispatched == [{"T": "error", "msg": "symbol limit exceeded", "code": 405}]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_wrapper_still_forwards_non_error_messages():
+    settings = _settings()
+    health = ConnectionHealth(name="ws")
+    client = _client(settings, health)
+
+    await client._stream._dispatch({"T": "subscription", "trades": ["AAPL"]})
+
+    assert health.state != ConnectionState.ERROR
+    assert client._stream.dispatched == [{"T": "subscription", "trades": ["AAPL"]}]
 
 
 @pytest.mark.asyncio

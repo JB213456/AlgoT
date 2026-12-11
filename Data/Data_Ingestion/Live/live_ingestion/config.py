@@ -40,6 +40,14 @@ class Settings:
     symbols: tuple[str, ...] = ()
     subscriptions: FrozenSet[str] = field(default_factory=frozenset)
     ws_data_timeout: Optional[float] = None
+    # Alpaca's free/unfunded IEX websocket plan caps a single connection's
+    # symbol subscriptions at 30 (error 405 "symbol limit exceeded" above
+    # that) and caps concurrent connections at 1 (error 406), so splitting
+    # across multiple sockets isn't an option on this tier either. Symbols
+    # beyond this cap simply don't get a websocket subscription; the REST
+    # poller already requests every configured symbol regardless, so they
+    # still get covered, just at REST's poll interval instead of real-time.
+    ws_max_symbols: int = 30
     rest_poll_interval_seconds: float = 10.0
     rest_rate_limit_per_minute: int = 200
     health_log_interval_seconds: float = 30.0
@@ -64,6 +72,8 @@ class Settings:
             raise ConfigError(f"Unknown subscription type(s): {unknown}")
         if not self.subscriptions:
             raise ConfigError("At least one subscription type must be configured (ALPACA_SUBSCRIPTIONS)")
+        if self.ws_max_symbols <= 0:
+            raise ConfigError("ALPACA_WS_MAX_SYMBOLS must be positive")
         if self.rest_rate_limit_per_minute <= 0:
             raise ConfigError("ALPACA_REST_RATE_LIMIT_PER_MINUTE must be positive")
         if self.rest_poll_interval_seconds < 0:
@@ -92,6 +102,7 @@ class Settings:
                 s.lower() for s in _split_csv(os.getenv("ALPACA_SUBSCRIPTIONS", "trades,quotes,bars"))
             ),
             ws_data_timeout=_float_or_none("ALPACA_WS_DATA_TIMEOUT"),
+            ws_max_symbols=int(os.getenv("ALPACA_WS_MAX_SYMBOLS", "30")),
             rest_poll_interval_seconds=float(os.getenv("ALPACA_REST_POLL_INTERVAL_SECONDS", "10")),
             rest_rate_limit_per_minute=int(os.getenv("ALPACA_REST_RATE_LIMIT_PER_MINUTE", "200")),
             health_log_interval_seconds=float(os.getenv("ALPACA_HEALTH_LOG_INTERVAL_SECONDS", "30")),

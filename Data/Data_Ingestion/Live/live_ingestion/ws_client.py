@@ -45,7 +45,19 @@ class AlpacaWebSocketClient:
             feed=DataFeed(settings.data_feed),
             data_timeout=settings.ws_data_timeout,
         )
-        symbols = list(settings.symbols)
+        all_symbols = list(settings.symbols)
+        symbols = all_symbols[: settings.ws_max_symbols]
+        overflow = all_symbols[settings.ws_max_symbols :]
+        if overflow:
+            logger.warning(
+                "%d of %d configured symbols exceed the websocket's %d-symbol "
+                "cap and will not get a websocket subscription (REST polling "
+                "still covers them): %s",
+                len(overflow),
+                len(all_symbols),
+                settings.ws_max_symbols,
+                ",".join(overflow),
+            )
         subs = settings.subscriptions
 
         def make_wrapper(handler: RawHandler, label: str) -> RawHandler:
@@ -83,6 +95,22 @@ class AlpacaWebSocketClient:
             self._health.mark_connected()
 
         self._stream._start_ws = _start_ws_with_health  # noqa: SLF001
+
+        # The SDK's own _dispatch only logs a control-channel "error" message
+        # (e.g. 405 symbol limit exceeded, 409 insufficient subscription) and
+        # otherwise returns normally, so health keeps reporting CONNECTED
+        # even though the server just rejected the subscription and nothing
+        # will ever arrive. Surface it as a real health error instead.
+        original_dispatch = self._stream._dispatch
+
+        async def _dispatch_with_health(msg):
+            if isinstance(msg, dict) and msg.get("T") == "error":
+                self._health.mark_error(
+                    RuntimeError(f'Alpaca websocket error: {msg.get("msg")} (code {msg.get("code")})')
+                )
+            await original_dispatch(msg)
+
+        self._stream._dispatch = _dispatch_with_health  # noqa: SLF001
 
     async def run(self) -> None:
         """Runs the SDK's reconnecting event loop until cancelled or fatally errored."""

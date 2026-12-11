@@ -104,8 +104,20 @@ spec:
               value: /data/backfill_coverage/market_data.sqlite3
             - name: LOG_LEVEL
               value: INFO
+            # Full "standard" backfill group minus BTC/USD and ETH/USD:
+            # live ingestion only supports Alpaca's equities feed
+            # (StockDataStream/StockHistoricalDataClient) -- it has no
+            # crypto stream wired up, so those two still have no live
+            # coverage after the backfill and need a separate fix.
+            # NOTE: this list is longer than Alpaca's free-tier IEX
+            # websocket cap of 30 symbols per connection (error 405) and
+            # its 1-connection-per-account cap (error 406) rules out
+            # sharding across sockets. live_ingestion now only subscribes
+            # the first ALPACA_WS_MAX_SYMBOLS (default 30) over the
+            # websocket; the rest are still covered, just via the REST
+            # poller's interval instead of real time. Order matters here.
             - name: ALPACA_SYMBOLS
-              value: AAPL,MSFT,TSLA
+              value: AAPL,ABBV,ABT,ADBE,ADI,AMAT,AMD,AMGN,AMT,AMZN,APD,AVGO,BA,BAC,BIL,BKNG,BLK,C,CAT,CHTR,CL,CMCSA,COP,COST,CRM,CVX,DBC,DE,DIA,DIS,DUK,EA,EEM,EFA,EOG,F,FCX,FDX,GE,GILD,GIS,GLD,GM,GOOGL,GS,HAL,HD,HON,HYG,IBM,IEF,INTC,IWM,JNJ,JPM,KHC,KLAC,KMB,KO,LIN,LLY,LMT,LOW,LQD,LRCX,MA,MCD,MCHP,MDLZ,META,MPC,MRK,MRVL,MS,MSFT,MU,NEE,NEM,NFLX,NKE,NUE,NVDA,ON,ORCL,OXY,PEP,PFE,PG,PLD,PSX,QCOM,QQQ,RTX,SBUX,SCHW,SHY,SLB,SLV,SMH,SO,SPY,T,TLT,TMO,TMUS,TSLA,TXN,UNH,UNP,UPS,USO,UUP,V,VLO,VZ,WFC,WMT,WTI,XLB,XLC,XLE,XLF,XLI,XLK,XLP,XLRE,XLU,XLV,XLY,XOM
             # Bounded queue: caps memory if the database is slow or
             # unreachable rather than growing until the pod is OOM-killed.
             - name: ALPACA_QUEUE_MAX_SIZE
