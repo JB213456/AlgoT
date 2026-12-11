@@ -25,6 +25,7 @@ import csv
 import io
 import json
 import logging
+import math
 from datetime import datetime, timezone
 from typing import AsyncIterator, Optional, Sequence
 
@@ -43,6 +44,24 @@ BASE_URL = "https://download.londonstrategicedge.com"
 
 def _default_market(symbol: str) -> str:
     return lse_market(symbol)
+
+
+def _coerce_numeric_strings(rec: dict) -> dict:
+    """csv.DictReader yields every value as str -- market_db_client only
+    keeps a profile's numeric fields (price, market_cap, beta, ...) as
+    metrics, so a float left as "150.23" was silently dropped, not stored.
+    """
+    coerced = {}
+    for key, value in rec.items():
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            coerced[key] = value
+            continue
+        # float("Infinity")/"NaN" parse fine but aren't valid JSON numbers --
+        # a real field value for a P/E-style ratio on a loss-making quarter.
+        coerced[key] = number if math.isfinite(number) else value
+    return coerced
 
 
 class LSEHistoryLimitError(DatasetUnavailable):
@@ -229,7 +248,8 @@ class LSEProvider(Provider):
         page = [
             FundamentalRecord(
                 provider=self.name, feed="reference", symbol=symbol, as_of=rec.get("as_of") or fetched_at,
-                statement_type="profile", period=rec.get("period", "latest"), fields_json=json.dumps(rec),
+                statement_type="profile", period=rec.get("period", "latest"),
+                fields_json=json.dumps(_coerce_numeric_strings(rec)),
             )
             for rec in reader
         ]
@@ -239,15 +259,23 @@ class LSEProvider(Provider):
     async def fetch_corporate_actions(self, symbol: str, start: str, end: str) -> AsyncIterator[Sequence[CorporateAction]]:
         market = _default_market(symbol)
         data = await self._get_json("/v3/factors", {"market": market, "symbol": symbol, "from": start, "to": end})
-        rows = data if isinstance(data, list) else data.get("data", [])
+        # /v3/factors nests each kind under its own key rather than a flat
+        # "data" list: dividends under dividends.rows, splits as a bare list.
+        dividend_rows = (data.get("dividends") or {}).get("rows", []) if isinstance(data, dict) else []
+        split_rows = (data.get("splits") or []) if isinstance(data, dict) else []
         page = []
-        for row in rows:
-            action_type = row.get("type") or row.get("action_type")
+        for row in dividend_rows:
             page.append(CorporateAction(
-                provider=self.name, feed=market, symbol=symbol, action_type=action_type,
-                ex_date=row.get("ex_date", ""), declared_date=row.get("declared_date"),
-                record_date=row.get("record_date"), pay_date=row.get("pay_date"),
-                ratio=row.get("ratio"), cash_amount=row.get("cash_amount") or row.get("amount"),
+                provider=self.name, feed=market, symbol=symbol, action_type="dividend",
+                ex_date=row.get("ex_date", ""), declared_date=row.get("declaration_date"),
+                record_date=row.get("record_date"), pay_date=row.get("payment_date"),
+                cash_amount=row.get("amount"),
+            ))
+        for row in split_rows:
+            # ratio is new/old shares; volume_factor is exactly that (e.g. 2.0 for a 2-for-1 split).
+            page.append(CorporateAction(
+                provider=self.name, feed=market, symbol=symbol, action_type="split",
+                ex_date=row.get("date", ""), ratio=row.get("volume_factor"),
             ))
         if page:
             yield page
