@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from collections import defaultdict
+from datetime import timedelta
 from math import floor, isfinite, log1p, sqrt
 import numpy as np
 from scipy.optimize import minimize
@@ -103,7 +104,14 @@ def optimise(
     Only information at or before request.as_of may enter this function.
     """
     now = request.as_of
-    if batch.as_of > now or (now - batch.as_of).total_seconds() > 3600:
+    # request.as_of is captured once, before the account reconcile and
+    # market data fetch that precede this call -- by the time Signal
+    # Aggregator's own snapshot is fetched, real elapsed time has normally
+    # pushed its as_of a few seconds past request.as_of even with nothing
+    # wrong (observed live, 2026-12-11: every real rebalance 422'd here
+    # with zero tolerance on the future side, vs. the 3600s allowed below
+    # for staleness).
+    if batch.as_of > now + timedelta(seconds=120) or (now - batch.as_of).total_seconds() > 3600:
         raise InsufficientData("aggregator snapshot is stale or future")
     opportunities = [
         o for o in batch.opportunities if o.expires_at > now and not o.conflicts

@@ -166,6 +166,24 @@ def test_missing_data_and_kelly_guard():
         optimise(account, batch, market, metadata, request, settings)
 
 
+def test_tolerates_normal_pipeline_latency_between_as_of_and_aggregator_snapshot():
+    # Regression: request.as_of is captured before the account reconcile
+    # and market data fetch that precede the aggregator call, so its
+    # snapshot's as_of normally lands a little after request.as_of even
+    # when nothing is wrong (observed live, 2026-12-11: every real
+    # rebalance 422'd with the old zero-tolerance check).
+    account, batch, market, metadata, request, settings = fixture()
+    batch.as_of = request.as_of + timedelta(seconds=30)
+    optimise(account, batch, market, metadata, request, settings)  # does not raise
+
+
+def test_rejects_aggregator_snapshot_too_far_in_the_future():
+    account, batch, market, metadata, request, settings = fixture()
+    batch.as_of = request.as_of + timedelta(seconds=300)
+    with pytest.raises(InsufficientData):
+        optimise(account, batch, market, metadata, request, settings)
+
+
 def test_ill_conditioned_constraint_fails_closed():
     account, batch, market, metadata, request, settings = fixture()
     settings = Settings(
