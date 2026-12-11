@@ -40,7 +40,7 @@ class MarketData:
         start = cutoff - timedelta(days=self.settings.min_history * 3)
         body = {
             "symbols": sorted(set(symbols)), "start": start.isoformat(), "end": cutoff.isoformat(),
-            "as_of": as_of.isoformat(), "dedup": "canonical", "limit": 250001,
+            "as_of": as_of.isoformat(), "dedup": "canonical", "timeframes": ["1Day"],
         }
         bars = self._post(self.settings.market_data_url, "/v1/datasets/bars/point-in-time", self.settings.market_data_api_key, body)["rows"]
         by_symbol = {}

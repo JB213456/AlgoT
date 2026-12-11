@@ -38,6 +38,25 @@ def test_returns_and_prices_computes_simple_daily_returns():
     assert result["AAPL"]["returns"] == pytest.approx([0.01, -0.019802, 0.030303], abs=1e-5)
 
 
+def test_returns_and_prices_filters_timeframe_server_side_not_client_side():
+    # Regression: an earlier version asked the server for every row (no
+    # timeframes filter, a 250001-row limit) and relied on filtering 1Day
+    # rows out of that client-side -- for a wide-enough date range, the
+    # unfiltered response (every 1Min bar too) OOMKilled the pod in
+    # production. The request itself must narrow the server-side query.
+    start = AS_OF - timedelta(days=4)
+    captured = {}
+
+    def respond(request):
+        import json
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"rows": bars_rows("AAPL", [100.0, 101.0, 99.0, 102.0], start)})
+    market = MarketData(SETTINGS, client=httpx.Client(transport=httpx.MockTransport(respond)))
+    market.returns_and_prices(["AAPL"], AS_OF)
+    assert captured["timeframes"] == ["1Day"]
+    assert "limit" not in captured
+
+
 def test_returns_and_prices_raises_on_insufficient_history():
     start = AS_OF - timedelta(days=10)
 
