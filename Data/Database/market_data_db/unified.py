@@ -126,6 +126,18 @@ class UnifiedMarketDataDB:
         self._con.execute(f"SET threads={int(self.config.threads)}")
         self._init_schema()
 
+    def _read_cursor(self):
+        """A fresh DuckDB cursor for one read-only query.
+
+        DuckDB cursors on the same connection run concurrently without
+        blocking each other (verified: a long read on one cursor does not
+        delay a short read on another), so read-only methods use this
+        instead of self._lock. Writes still serialize on self._lock --
+        that lock protects write atomicity/idempotency, not just DuckDB's
+        single-connection thread-safety, so it stays as-is for writers.
+        """
+        return self._con.cursor()
+
     def _init_schema(self) -> None:
         self._con.execute("CREATE SEQUENCE IF NOT EXISTS observation_id START 1")
         self._con.execute("""
@@ -320,6 +332,7 @@ class UnifiedMarketDataDB:
 
     def read(self, dataset: Dataset | str, *, symbols: Sequence[str] | None = None,
              providers: Sequence[str] | None = None, sources: Sequence[str] | None = None,
+             timeframes: Sequence[str] | None = None,
              start: datetime | None = None, end: datetime | None = None,
              as_of: datetime | None = None, dedup: str | None = "canonical",
              columns: Sequence[str] | None = None, limit: int | None = None) -> pd.DataFrame:
@@ -341,6 +354,11 @@ class UnifiedMarketDataDB:
             if values:
                 clauses.append(f'"{field_name}" IN ({", ".join("?" for _ in values)})')
                 params.extend(values)
+        if timeframes:
+            if "timeframe" not in spec.schema.names:
+                raise ValueError(f"{ds.value} has no timeframe column")
+            clauses.append(f'"timeframe" IN ({", ".join("?" for _ in timeframes)})')
+            params.extend(timeframes)
         if start is not None:
             clauses.append(f'"{spec.time_col}" >= ?')
             params.append(_ns(start))
@@ -374,8 +392,7 @@ class UnifiedMarketDataDB:
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
-        with self._lock:
-            result = self._con.execute(sql, params).fetchdf()
+        result = self._read_cursor().execute(sql, params).fetchdf()
         for col in selected:
             field = spec.schema.field(col)
             if pa.types.is_timestamp(field.type):
@@ -387,10 +404,11 @@ class UnifiedMarketDataDB:
     def point_in_time(self, dataset: Dataset | str, as_of: datetime, *,
                       symbols: Sequence[str] | None = None,
                       providers: Sequence[str] | None = None,
+                      timeframes: Sequence[str] | None = None,
                       start: datetime | None = None,
                       end: datetime | None = None,
                       dedup: str = "canonical") -> pd.DataFrame:
-        return self.read(dataset, symbols=symbols, providers=providers,
+        return self.read(dataset, symbols=symbols, providers=providers, timeframes=timeframes,
                          start=start, end=end, as_of=as_of, dedup=dedup)
 
     def row_count(self, dataset: Dataset | str, *, dedup: str | None = "exact") -> int:
@@ -406,8 +424,7 @@ class UnifiedMarketDataDB:
             sql = f"SELECT COUNT(*) FROM (SELECT DISTINCT {', '.join(keys)} FROM {table})"
         else:
             raise ValueError(f"unknown dedup mode: {dedup}")
-        with self._lock:
-            return int(self._con.execute(sql).fetchone()[0])
+        return int(self._read_cursor().execute(sql).fetchone()[0])
 
     def coverage(self, dataset: Dataset | str | None = None,
                  symbol: str | None = None) -> pd.DataFrame:
@@ -419,29 +436,28 @@ class UnifiedMarketDataDB:
             clauses.append("symbol = ?")
             params.append(symbol)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with self._lock:
-            frame = self._con.execute(f"SELECT * FROM coverage{where}", params).fetchdf()
+        frame = self._read_cursor().execute(f"SELECT * FROM coverage{where}", params).fetchdf()
         for col in ("min_ts_ns", "max_ts_ns", "last_updated_ns"):
             frame[col[:-3]] = pd.to_datetime(frame.pop(col), unit="ns", utc=True)
         return frame
 
     def migration_status(self) -> list[dict[str, Any]]:
         """Compare committed source-file rows with rows in each target table."""
-        with self._lock:
-            ledger = {dataset: (int(files), int(rows)) for dataset, files, rows in
-                      self._con.execute("SELECT dataset, COUNT(*), COALESCE(SUM(row_count), 0) "
-                                        "FROM migrated_files GROUP BY dataset").fetchall()}
-            results = []
-            for ds in Dataset:
-                migrated_rows = int(self._con.execute(
-                    f"SELECT COUNT(*) FROM observations_{ds.value} "
-                    "WHERE _migration_file IS NOT NULL"
-                ).fetchone()[0])
-                files, source_rows = ledger.get(ds.value, (0, 0))
-                results.append({"dataset": ds.value, "files": files,
-                                "source_rows": source_rows,
-                                "migrated_rows": migrated_rows,
-                                "matched": source_rows == migrated_rows})
+        cur = self._read_cursor()
+        ledger = {dataset: (int(files), int(rows)) for dataset, files, rows in
+                  cur.execute("SELECT dataset, COUNT(*), COALESCE(SUM(row_count), 0) "
+                             "FROM migrated_files GROUP BY dataset").fetchall()}
+        results = []
+        for ds in Dataset:
+            migrated_rows = int(cur.execute(
+                f"SELECT COUNT(*) FROM observations_{ds.value} "
+                "WHERE _migration_file IS NOT NULL"
+            ).fetchone()[0])
+            files, source_rows = ledger.get(ds.value, (0, 0))
+            results.append({"dataset": ds.value, "files": files,
+                            "source_rows": source_rows,
+                            "migrated_rows": migrated_rows,
+                            "matched": source_rows == migrated_rows})
         return results
 
     def duplicates(self, dataset: Dataset | str, *, sample_limit: int = 20) -> dict[str, Any]:
@@ -450,11 +466,11 @@ class UnifiedMarketDataDB:
         keys = ", ".join(f'"{name}"' for name in spec.primary_key)
         sql = (f"SELECT {keys}, COUNT(*) AS n FROM observations_{ds.value} "
                f"GROUP BY {keys} HAVING COUNT(*) > 1")
-        with self._lock:
-            totals = self._con.execute(
-                f"SELECT COUNT(*), COALESCE(SUM(n), 0) FROM ({sql})"
-            ).fetchone()
-            sample = self._con.execute(sql + " LIMIT ?", [sample_limit]).fetchdf()
+        cur = self._read_cursor()
+        totals = cur.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(n), 0) FROM ({sql})"
+        ).fetchone()
+        sample = cur.execute(sql + " LIMIT ?", [sample_limit]).fetchdf()
         return {"duplicate_keys": int(totals[0]), "duplicate_rows": int(totals[1]),
                 "sample": sample.to_dict(orient="records")}
 
@@ -589,8 +605,7 @@ class UnifiedMarketDataDB:
             WHERE next_ns IS NOT NULL AND next_ns - prev_ns > ?
             ORDER BY prev_ns
         """
-        with self._lock:
-            frame = self._con.execute(sql, [symbol, int(max_gap_seconds * 1_000_000_000)]).fetchdf()
+        frame = self._read_cursor().execute(sql, [symbol, int(max_gap_seconds * 1_000_000_000)]).fetchdf()
         for name in ("prev_ns", "next_ns"):
             frame[name.replace("_ns", "_ts")] = pd.to_datetime(frame.pop(name), unit="ns", utc=True)
         return frame[["prev_ts", "next_ts", "gap_seconds"]]
@@ -684,11 +699,10 @@ class UnifiedMarketDataDB:
             clauses.append(f'"provider" IN ({", ".join("?" for _ in providers)})')
             params.extend(providers)
         where = " AND ".join(clauses)
-        with self._lock:
-            latest_ns = self._con.execute(
-                f'SELECT MAX("{spec.time_col}") FROM observations_{ds.value} WHERE {where}',
-                params,
-            ).fetchone()[0]
+        latest_ns = self._read_cursor().execute(
+            f'SELECT MAX("{spec.time_col}") FROM observations_{ds.value} WHERE {where}',
+            params,
+        ).fetchone()[0]
         if latest_ns is None:
             return None
         # Only deduplicate rows at the newest event timestamp. This avoids
@@ -874,11 +888,10 @@ class UnifiedMarketDataDB:
                 clauses.append(f"{col} = ?")
                 params.append(value)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with self._lock:
-            frame = self._con.execute(
-                f"SELECT * FROM tasks{where} ORDER BY priority ASC, created_at_ns ASC LIMIT ?",
-                params + [limit],
-            ).fetchdf()
+        frame = self._read_cursor().execute(
+            f"SELECT * FROM tasks{where} ORDER BY priority ASC, created_at_ns ASC LIMIT ?",
+            params + [limit],
+        ).fetchdf()
         return self._task_rows(frame)
 
     @staticmethod
@@ -912,11 +925,10 @@ class UnifiedMarketDataDB:
             )
 
     def get_provider_cooldown(self, provider: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._con.execute(
-                "SELECT provider, cooldown_until_ns, reason FROM provider_cooldowns WHERE provider = ?",
-                [provider],
-            ).fetchone()
+        row = self._read_cursor().execute(
+            "SELECT provider, cooldown_until_ns, reason FROM provider_cooldowns WHERE provider = ?",
+            [provider],
+        ).fetchone()
         if row is None:
             return None
         cooldown_until = pd.Timestamp(int(row[1]), unit="ns", tz="UTC")
@@ -950,12 +962,11 @@ class UnifiedMarketDataDB:
             )
 
     def get_provider_reservation(self, provider: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._con.execute(
-                "SELECT provider, owner, reserved_per_minute, expires_at_ns FROM provider_reservations "
-                "WHERE provider = ?",
-                [provider],
-            ).fetchone()
+        row = self._read_cursor().execute(
+            "SELECT provider, owner, reserved_per_minute, expires_at_ns FROM provider_reservations "
+            "WHERE provider = ?",
+            [provider],
+        ).fetchone()
         if row is None:
             return None
         if int(row[3]) <= _ns(now_utc()):
@@ -971,23 +982,23 @@ class UnifiedMarketDataDB:
 
     def monitoring_status(self, *, recent_failures_limit: int = 20) -> dict[str, Any]:
         now = _ns(now_utc())
-        with self._lock:
-            task_counts = self._con.execute(
-                "SELECT provider, dataset, status, COUNT(*) FROM tasks GROUP BY provider, dataset, status"
-            ).fetchall()
-            cooldowns = self._con.execute(
-                "SELECT provider, cooldown_until_ns, reason FROM provider_cooldowns WHERE cooldown_until_ns > ?",
-                [now],
-            ).fetchall()
-            reservations = self._con.execute(
-                "SELECT provider, owner, reserved_per_minute FROM provider_reservations WHERE expires_at_ns > ?",
-                [now],
-            ).fetchall()
-            failures = self._con.execute(
-                "SELECT dataset, provider, source, error, started_at_ns FROM ingestion_runs "
-                "WHERE status = 'error' ORDER BY started_at_ns DESC LIMIT ?",
-                [recent_failures_limit],
-            ).fetchall()
+        cur = self._read_cursor()
+        task_counts = cur.execute(
+            "SELECT provider, dataset, status, COUNT(*) FROM tasks GROUP BY provider, dataset, status"
+        ).fetchall()
+        cooldowns = cur.execute(
+            "SELECT provider, cooldown_until_ns, reason FROM provider_cooldowns WHERE cooldown_until_ns > ?",
+            [now],
+        ).fetchall()
+        reservations = cur.execute(
+            "SELECT provider, owner, reserved_per_minute FROM provider_reservations WHERE expires_at_ns > ?",
+            [now],
+        ).fetchall()
+        failures = cur.execute(
+            "SELECT dataset, provider, source, error, started_at_ns FROM ingestion_runs "
+            "WHERE status = 'error' ORDER BY started_at_ns DESC LIMIT ?",
+            [recent_failures_limit],
+        ).fetchall()
         db_bytes = self.config.path.stat().st_size if self.config.path.exists() else 0
         return {
             "database_bytes": db_bytes,

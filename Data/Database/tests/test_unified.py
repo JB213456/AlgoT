@@ -1,4 +1,6 @@
 """Contract checks for the single-file database."""
+import threading
+import time
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -14,6 +16,68 @@ def _bar(close: float, ts: str = "2024-01-02T14:30:00Z") -> dict:
         "timestamp": ts, "open": close, "high": close, "low": close,
         "close": close, "volume": 100.0, "trade_count": 10, "vwap": close,
     }
+
+
+def test_read_filters_by_timeframe(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        minute_bar = _bar(100.0, ts="2024-01-02T14:30:00Z")
+        daily_bar = {**_bar(101.0, ts="2024-01-02T00:00:00Z"), "timeframe": "1Day"}
+        db.write(Dataset.BARS, [minute_bar, daily_bar], provider="alpaca", source="backfill")
+
+        rows = db.read(Dataset.BARS, symbols=["AAPL"], timeframes=["1Day"], dedup=None)
+        assert len(rows) == 1
+        assert rows.iloc[0]["timeframe"] == "1Day"
+
+        rows_all = db.read(Dataset.BARS, symbols=["AAPL"], dedup=None)
+        assert len(rows_all) == 2
+
+
+def test_concurrent_reads_do_not_block_each_other(tmp_path):
+    """Reproduces the live-cluster contention finding from the 2026-12-11
+    readiness audit: a slow row_count() on one thread must not delay a
+    fast read() on another. Each read method now runs on its own DuckDB
+    cursor instead of holding the shared write lock.
+    """
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        bars = [_bar(100.0 + i, ts=f"2024-01-02T14:{i % 60:02d}:00Z") for i in range(500)]
+        db.write(Dataset.BARS, bars, provider="alpaca", source="backfill")
+
+        slow_done = threading.Event()
+        fast_elapsed: list[float] = []
+
+        def slow_row_count():
+            # A deliberately expensive query that holds its cursor busy for
+            # a while, standing in for the live bars row_count timeout.
+            db._read_cursor().execute(
+                "SELECT COUNT(*) FROM observations_bars a, observations_bars b, "
+                "(SELECT * FROM range(300)) r"
+            ).fetchone()
+            slow_done.set()
+
+        def fast_read():
+            time.sleep(0.05)  # let the slow query start first
+            t0 = time.monotonic()
+            db.read(Dataset.BARS, symbols=["AAPL"], dedup=None)
+            fast_elapsed.append(time.monotonic() - t0)
+
+        slow_thread = threading.Thread(target=slow_row_count)
+        fast_thread = threading.Thread(target=fast_read)
+        slow_thread.start()
+        fast_thread.start()
+        fast_thread.join(timeout=10)
+        slow_thread.join(timeout=30)
+
+        assert fast_elapsed, "fast read never completed"
+        assert fast_elapsed[0] < 1.0, (
+            f"fast read took {fast_elapsed[0]:.2f}s -- it waited on the slow query's lock"
+        )
+        assert slow_done.is_set()
+
+
+def test_read_rejects_timeframe_filter_on_dataset_without_that_column(tmp_path):
+    with UnifiedMarketDataDB(UnifiedDBConfig(path=tmp_path / "new.duckdb")) as db:
+        with pytest.raises(ValueError, match="timeframe"):
+            db.read(Dataset.REFERENCE, timeframes=["1Day"])
 
 
 def test_unified_keeps_every_version_and_reopens(tmp_path):
