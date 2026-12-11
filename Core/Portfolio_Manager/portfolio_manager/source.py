@@ -51,7 +51,13 @@ class Sources:
             self.settings.market_data_url,
             "/v1/datasets/bars/point-in-time",
             self.settings.market_data_api_key,
-            body,
+            # Only "1Day" rows are ever used (filtered client-side below) --
+            # without this, a 600-day window also pulls back every 1Min bar
+            # live ingestion writes continuously, which is large enough to
+            # OOM a pod long before the 250000-row check below even runs
+            # (observed live in Feature Engineering's own equivalent query,
+            # 2026-12-11; same bug, same fix).
+            {**body, "timeframes": ["1Day"]},
         )["rows"]
         if len(bars) > 250000:
             raise InsufficientData("market row limit exceeded")

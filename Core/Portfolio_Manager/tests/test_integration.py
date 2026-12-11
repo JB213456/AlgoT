@@ -241,6 +241,13 @@ def test_market_reader_point_in_time_and_feature_join():
     def handler(req):
         assert req.headers["X-API-Key"] in ("market-key", "feature-key")
         if req.url.path.endswith("/bars/point-in-time"):
+            # Regression: the request itself must narrow the server-side
+            # query to 1Day rows, not fetch every timeframe and filter
+            # client-side -- a wide lookback window doing that OOMKilled a
+            # pod running the equivalent query elsewhere (observed live,
+            # 2026-12-11).
+            import json
+            assert json.loads(req.content)["timeframes"] == ["1Day"]
             return httpx.Response(200, json={"rows": bars})
         if req.url.path.endswith("/corporate_actions/point-in-time"):
             return httpx.Response(200, json={"rows": []})

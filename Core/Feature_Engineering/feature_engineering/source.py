@@ -33,6 +33,14 @@ class MarketDataClient:
         body = {"symbols": symbols, "start": start.isoformat() if start else None,
                 "end": end.isoformat(), "as_of": as_of.isoformat(), "dedup": "canonical",
                 "limit": self.max_rows + 1}
+        if dataset == "bars":
+            # engine.py only ever uses the "1Day" rows (filters them out
+            # client-side after the fact) -- without this, a wide lookback
+            # window also pulls back every 1Min bar live ingestion writes
+            # continuously, which OOMKilled this pod in production
+            # (observed live, 2026-12-11) long before the max_rows check
+            # below ever got a chance to reject the response.
+            body["timeframes"] = ["1Day"]
         response = self.client.post(f"/v1/datasets/{dataset}/point-in-time", json=body)
         response.raise_for_status()
         rows = response.json()["rows"]

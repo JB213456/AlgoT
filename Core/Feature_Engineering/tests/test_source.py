@@ -54,6 +54,37 @@ def test_read_posts_point_in_time_request_with_expected_shape():
     assert pd.api.types.is_datetime64_any_dtype(frame["ingested_at"])
 
 
+def test_read_filters_bars_to_1day_server_side_not_client_side():
+    # Regression: an earlier version asked the server for every timeframe
+    # and relied on engine.py filtering "1Day" rows out of that after the
+    # fact -- for a wide lookback window, the unfiltered response (every
+    # 1Min bar live ingestion writes continuously too) OOMKilled this pod
+    # in production. The request itself must narrow the server-side query.
+    client = MarketDataClient("http://db:8001", "key")
+    try:
+        with respx.mock(base_url="http://db:8001") as mock:
+            route = mock.post("/v1/datasets/bars/point-in-time").mock(
+                return_value=Response(200, json={"rows": []}))
+            client.read("bars", symbols=["AAPL"], start=None,
+                       end=datetime.now(timezone.utc), as_of=datetime.now(timezone.utc))
+            assert b'"timeframes":["1Day"]' in route.calls.last.request.content
+    finally:
+        client.close()
+
+
+def test_read_does_not_filter_timeframes_for_non_bar_datasets():
+    client = MarketDataClient("http://db:8001", "key")
+    try:
+        with respx.mock(base_url="http://db:8001") as mock:
+            route = mock.post("/v1/datasets/quotes/point-in-time").mock(
+                return_value=Response(200, json={"rows": []}))
+            client.read("quotes", symbols=["AAPL"], start=None,
+                       end=datetime.now(timezone.utc), as_of=datetime.now(timezone.utc))
+            assert b"timeframes" not in route.calls.last.request.content
+    finally:
+        client.close()
+
+
 def test_read_raises_when_response_exceeds_max_rows():
     client = MarketDataClient("http://db:8001", "key", max_rows=2)
     try:
