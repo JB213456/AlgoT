@@ -1,7 +1,7 @@
 {
   "database": "lhr.ocir.io/lrkpmg9jl1yz/algot-database@sha256:a2c78730f6eb19700955bb86848f6ac055fe6bc418fca998efd1e9bddb1a743d",
   "execution-engine": "lhr.ocir.io/lrkpmg9jl1yz/algot-execution-engine@sha256:3c94c8bc3f97ffcb27af610d28e343e7d15d083c2b70d56b172eab7e85af01b7",
-  "feature-engineering": "lhr.ocir.io/lrkpmg9jl1yz/algot-feature-engineering@sha256:c5f75aef0af7bf10c87a2ebd25906ac213f31c166f21828995f681041d422154",
+  "feature-engineering": "lhr.ocir.io/lrkpmg9jl1yz/algot-feature-engineering@sha256:1c7d1cc14d928f5da1d36be821ab5359f9ca496ade5289568026dcebac16311a",
   "ingestion": "lhr.ocir.io/lrkpmg9jl1yz/algot-ingestion@sha256:6bbdae838ed0dea80d4610d782b5314e41a649d7196a788c5ee001c7e64d82b5",
   "portfolio-manager": "lhr.ocir.io/lrkpmg9jl1yz/algot-portfolio-manager@sha256:87706000f996186fc9fd10fae17d5d8ae1e96a96ebf32531531aefb5f239f508",
   "reconciler": "lhr.ocir.io/lrkpmg9jl1yz/algot-reconciler@sha256:690207aff4f1f75b51ea8451fb79994d6057f39c06c38a396ef3f3793537a166",
