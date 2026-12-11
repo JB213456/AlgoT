@@ -1,17 +1,36 @@
-name: Risk pipeline (inactive)
+name: Risk Management pipeline
 on:
   workflow_dispatch:
   workflow_call:
 permissions:
   contents: read
 jobs:
-  source-gate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  ci:
+    uses: ./.github/workflows/reusable-ci.yml
+    with: {service: risk}
+  security:
+    uses: ./.github/workflows/reusable-security.yml
+    with: {service: risk}
+  build:
+    needs: [ci, security]
+    uses: ./.github/workflows/reusable-docker-build.yml
+    with: {service: risk}
+  arm64-build:
+    needs: [ci, security]
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Require tracked service source before enabling pipeline
-        run: |
-          test -n "$(git ls-files 'Core/Risk_Management/')"
-          echo 'risk requires service-specific CI, security, build, performance and deployment jobs before release.' >&2
-          exit 1
+      - run: docker build --pull --platform linux/arm64 -t algot-risk-management:arm64 Core/Risk_Management
+      - run: docker run --rm --platform linux/arm64 --entrypoint python algot-risk-management:arm64 -c 'import risk_management; print(risk_management.__version__)'
+  container-security:
+    needs: build
+    uses: ./.github/workflows/reusable-container-security.yml
+    with: {service: risk}
+  quality-gate:
+    if: always()
+    needs: [ci, security, build, arm64-build, container-security]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ needs.ci.result }},${{ needs.security.result }},${{ needs.build.result }},${{ needs['arm64-build'].result }},${{ needs['container-security'].result }}
+        run: test "$RESULTS" = 'success,success,success,success,success'

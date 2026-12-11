@@ -11,6 +11,7 @@ on:
       - 'Core/Feature_Engineering/**'
       - 'Core/Signal_Aggregator/**'
       - 'Core/Portfolio_Manager/**'
+      - 'kubernetes/**'
       - 'Core/Risk_Management/**'
       - 'Core/Execution_Engine/**'
   push:
@@ -25,6 +26,7 @@ on:
       - 'Core/Feature_Engineering/**'
       - 'Core/Signal_Aggregator/**'
       - 'Core/Portfolio_Manager/**'
+      - 'kubernetes/**'
       - 'Core/Risk_Management/**'
       - 'Core/Execution_Engine/**'
   workflow_dispatch:
