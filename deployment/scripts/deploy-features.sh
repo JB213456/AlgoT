@@ -43,6 +43,7 @@ ARCH="$(DOCKER_CONFIG="$WORK" docker buildx imagetools inspect "$IMAGE" --format
 [[ "$ARCH" == arm64 ]] || { echo "FATAL: feature image is $ARCH, not arm64" >&2; exit 1; }
 
 kubectl apply -f "$REPO_ROOT/kubernetes/features/namespace.yaml"
+kubectl apply -f "$REPO_ROOT/kubernetes/features/resource-quota.yaml"
 bash "$SCRIPT_DIR/vault-secrets.sh" feature-key
 # OCI Vault can take a few seconds to expose a newly created secret bundle.
 for attempt in 1 2 3 4 5; do
@@ -56,6 +57,7 @@ for attempt in 1 2 3 4 5; do
   sleep 3
 done
 kubectl apply -f "$REPO_ROOT/kubernetes/networking/network-policies.yaml"
+kubectl apply -f "$REPO_ROOT/kubernetes/features/default-deny.yaml"
 kubectl apply -f "$REPO_ROOT/kubernetes/features/network-policy.yaml"
 kubectl apply -f "$REPO_ROOT/kubernetes/features/service.yaml"
 sed "s|__FEATURES_IMAGE__|$IMAGE|g" "$REPO_ROOT/kubernetes/features/deployment.yaml" > "$WORK/deployment.yaml"

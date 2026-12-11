@@ -1,0 +1,74 @@
+# algot-core's ResourceQuota/LimitRange, mirroring algot-data's pattern
+# (kubernetes/namespaces/algot-data.yaml). The Namespace object itself is
+# defined in kubernetes/features/namespace.yaml and applied first by
+# deploy-features.sh; this file only adds the quota that reserves this
+# namespace's own headroom.
+#
+# Found during the 2026-12-11 paper-trading readiness audit: algot-core had
+# no ResourceQuota at all, so nothing stopped it (or algot-strategies, which
+# also has no quota of its own) from claiming CPU the data tier's quota did
+# not explicitly reserve. requests.cpu below is sized to the five services
+# that belong in this namespace, deployed or not:
+#   algot-feature-engineering   100m   (deployed today)
+#   algot-signal-aggregator     100m   (not yet deployed)
+#   algot-portfolio-manager     200m   (not yet deployed)
+#   algot-risk-management       200m   (not yet deployed)
+#   algot-execution-engine      200m   (not yet deployed)
+#                               -----
+#                               800m
+# Cluster allocatable is roughly 3.6 CPU after kube-system reservations;
+# algot-data's own quota already reserves 1 of those. This claims another
+# 800m, leaving ~1.8 CPU of requests headroom for algot-strategies and any
+# future algot-monitoring namespace -- it does not, by itself, fix the
+# absence of a quota on algot-strategies (out of scope: that namespace's
+# manifests live outside this repo).
+#
+# limits.cpu covers the sum of what the five services' own Deployments
+# already declare (500+500+1000+1000+1000=4000m) plus the Feature
+# Engineering CronJob-free steady state; per algot-data-quota's own
+# documented position, limits are burst ceilings this cluster already runs
+# oversubscribed by design, not a reservation -- this value only stops the
+# namespace from being admitted beyond its own declared worst case, it does
+# not claim 4000m is actually free to burst into simultaneously.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: algot-core-quota
+  namespace: algot-core
+spec:
+  hard:
+    requests.cpu: "800m"
+    requests.memory: 1152Mi
+    limits.cpu: "4000m"
+    limits.memory: 4352Mi
+    pods: "10"
+    persistentvolumeclaims: "5"
+    services: "5"
+    services.loadbalancers: "0"
+    services.nodeports: "0"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: algot-core-limits
+  namespace: algot-core
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 200m
+        memory: 256Mi
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+      max:
+        cpu: "1"
+        memory: 1Gi
+      min:
+        cpu: 10m
+        memory: 32Mi
+    - type: PersistentVolumeClaim
+      max:
+        storage: 20Gi
+      min:
+        storage: 1Gi
