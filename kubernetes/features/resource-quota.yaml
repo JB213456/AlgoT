@@ -16,7 +16,12 @@
 #   algot-execution-engine      200m
 #   algot-reconciler             50m   (added 2026-12-11: the broker/risk
 #                                       reconciler -- an HTTP-polling glue
-#                                       service with no heavy compute)
+#                                       service with no heavy compute; its
+#                                       memory request/limit were raised
+#                                       128Mi/512Mi same day after a real
+#                                       OOMKill -- a cycle's point-in-time
+#                                       bars/features payloads for several
+#                                       symbols are bigger than 64Mi/256Mi)
 #                               -----
 #                               850m
 # Cluster allocatable is roughly 3.6 CPU after kube-system reservations;
@@ -41,9 +46,9 @@ metadata:
 spec:
   hard:
     requests.cpu: "850m"
-    requests.memory: 1216Mi
+    requests.memory: 1280Mi
     limits.cpu: "4300m"
-    limits.memory: 4608Mi
+    limits.memory: 4864Mi
     pods: "10"
     persistentvolumeclaims: "5"
     services: "6"

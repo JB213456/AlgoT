@@ -1,0 +1,112 @@
+# Daily catch-up for 1Day OHLCV bars, independent of live ingestion's
+# websocket.
+#
+# Found 2026-12-11: live ingestion can only ever produce a 1Day bar from
+# Alpaca's websocket-only "daily_bar" event (ingestion_runtime/
+# live_db_client.py's _BAR_EVENT_TIMEFRAME), but this account's websocket
+# connection is rejected outright ("error: symbol limit exceeded (405)")
+# even at live_ingestion/config.py's documented 30-symbol cap -- so no 1Day
+# bar has ever been written for anything, by anyone, on this cluster. Every
+# consumer of daily returns (Risk Management's Reconciler-fed Snapshot,
+# Feature Engineering's beta_126/historical_vol_60, Portfolio Manager's own
+# hedge math) has been running on stale-or-absent daily data as a result.
+#
+# Rather than chase this account's real (evidently lower, and plan-
+# dependent) websocket symbol limit, this sidesteps the websocket path
+# entirely: Alpaca's REST historical-bars API has no such limit, and
+# backfill_engine's STANDARD group already has a "Daily OHLCV Bars" phase
+# that uses it (groups/standard.py Phase 1) -- today's only change there
+# was adding optional --start/--end so this can run a cheap few-day catch-up
+# instead of that phase's normal full-history fetch.
+#
+# Deliberately NOT the full backfill-job.yaml template: that one's OCI
+# Object Storage checkpoint restore/snapshot sidecars exist to make a long,
+# resumable historical run survive a pod restart -- overkill for a job that
+# always starts a fresh few-day window from scratch and finishes in minutes.
+# Shares backfill-job.yaml's data-backfill label and ServiceAccount so it is
+# still visible to `kubectl get jobs -l app.kubernetes.io/name=data-backfill`
+# (the check run-group-backfill.sh uses for its own-run-at-a-time rule) and
+# counted by anyone doing the same before a manual full backfill -- but
+# being a separate CronJob, it is not itself blocked by, or guarded against,
+# a concurrent manual run. Accepted: this job's load (one short-dated phase)
+# is small enough that a rare overlap is not worth the added RBAC (listing
+# Jobs) a self-check would need.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: algot-daily-bars-sync
+  namespace: algot-data
+spec:
+  # 21:30 UTC, weekdays: well after US market close (21:00 UTC / 4pm ET)
+  # so the day's final daily bar is actually available from the provider.
+  schedule: "30 21 * * 1-5"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: data-backfill
+            app.kubernetes.io/part-of: algot
+            app.kubernetes.io/component: ingestion
+            algot.io/database-client: "true"
+        spec:
+          restartPolicy: Never
+          serviceAccountName: data-ingestion
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10002
+            runAsGroup: 10002
+            fsGroup: 10002
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: daily-bars-sync
+              image: __INGESTION_IMAGE__
+              # Dates must be computed fresh on each run (a CronJob fires
+              # repeatedly), not baked in at apply time, hence the shell
+              # wrapper rather than a static args list.
+              command: [/bin/sh, -c]
+              args:
+                - |
+                  set -eu
+                  START=$(date -u -d '7 days ago' +%Y-%m-%d)
+                  END=$(date -u +%Y-%m-%d)
+                  exec market-backfill-standard --phase=1 --start="$START" --end="$END"
+              env:
+                - name: MARKET_DATA_DB_URL
+                  value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
+                - name: BACKFILL_DB_PATH
+                  value: /data/market_data.sqlite3
+                - name: LOG_LEVEL
+                  value: INFO
+                - name: LSE_MAX_CONCURRENT_DOWNLOADS
+                  value: "1"
+                - name: ALPACA_MAX_CONCURRENT_REQUESTS
+                  value: "1"
+                - name: ALPACA_REST_RATE_LIMIT_PER_MINUTE
+                  value: "100"
+                - name: BACKFILL_MAX_RETRIES
+                  value: "5"
+                - name: SEC_EDGAR_ENABLED
+                  value: "false"
+              envFrom:
+                - secretRef: {name: alpaca-credentials}
+                - secretRef: {name: market-data-db-client}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 512Mi}
+              volumeMounts:
+                - {name: data, mountPath: /data}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: data, emptyDir: {sizeLimit: 256Mi}}
+            - {name: tmp, emptyDir: {sizeLimit: 256Mi}}

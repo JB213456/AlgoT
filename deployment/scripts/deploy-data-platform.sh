@@ -206,6 +206,8 @@ if [[ "$COMPONENT" == "both" || "$COMPONENT" == "ingestion" ]]; then
     kubectl -n "$NS" logs -l app.kubernetes.io/name=data-ingestion -c live-ingestion --tail=60 >&2 || true
     exit 1
   fi
+
+  apply "$K8S_DIR/ingestion/daily-bars-cronjob.yaml"
 fi
 
 echo

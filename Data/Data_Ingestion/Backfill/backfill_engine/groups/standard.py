@@ -111,13 +111,20 @@ PHASE_NAMES = {
 }
 
 
-async def run(phases: set[int] | None = None) -> dict:
+async def run(phases: set[int] | None = None, start: str | None = None, end: str | None = None) -> dict:
     """`phases`: which phase numbers to run (see PHASE_NAMES), or None for
     all five. Lets an already-completed phase (e.g. daily bars, fundamentals)
     be skipped on a rerun instead of re-fetching data that's already in the
     database -- a prior run dying partway through (checkpoint tracking is
     per-pod, not resumable across a restart) otherwise means redoing every
     earlier phase just to reach the one that actually needs finishing.
+
+    `start`/`end`: override phase 1's (Daily OHLCV Bars) date range, which
+    otherwise always re-fetches full history. A small recent window lets
+    this run as a cheap, frequent daily-bar catch-up (see
+    kubernetes/ingestion/daily-bars-cronjob.yaml) alongside live ingestion,
+    which can only produce 1Day bars from a websocket daily_bar event that
+    this account's symbol-count limit currently blocks entirely.
     """
     client = build_market_db_client()
     if client is None:
@@ -152,7 +159,7 @@ async def run(phases: set[int] | None = None) -> dict:
 
         if run_all or 1 in phases:
             failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"],
-                                         preferred_providers=preferred_providers)
+                                         start=start, end=end, preferred_providers=preferred_providers)
         if run_all or 2 in phases:
             failures += await run_phase(engine, "PHASE 2: Fundamentals (equity/ETF)",
                                          equity_etf_symbols, "fundamentals", providers=fundamentals_providers)
@@ -204,10 +211,12 @@ def main(argv: list[str] | None = None) -> int:
              f"Names: {', '.join(f'{n}={name}' for n, name in PHASE_NAMES.items())}. "
              "E.g. --phase 4,5 or --phase hourly-bars,intraday-bars to resume after an "
              "earlier phase already completed, instead of redoing it.")
+    parser.add_argument("--start", default=None, help="Override phase 1's (Daily OHLCV Bars) start date YYYY-MM-DD")
+    parser.add_argument("--end", default=None, help="Override phase 1's (Daily OHLCV Bars) end date YYYY-MM-DD")
     args = parser.parse_args(argv)
     phases = _parse_phases(args.phase)
 
-    result = asyncio.run(run(phases))
+    result = asyncio.run(run(phases, start=args.start, end=args.end))
     print(f"\nSTANDARD_TOTAL symbols={result['symbols']} failures={len(result['failures'])}")
     return 1 if result["failures"] else 0
 

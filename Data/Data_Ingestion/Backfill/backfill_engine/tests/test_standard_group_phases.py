@@ -55,9 +55,11 @@ def no_real_backend(monkeypatch):
     monkeypatch.setattr(standard, "symbols_for_group", fake_symbols_for_group)
 
     ran_phases: list[str] = []
+    phase_kwargs: list[dict] = []
 
     async def fake_run_phase(engine, title, symbols, dataset, **kwargs):
         ran_phases.append(title)
+        phase_kwargs.append(kwargs)
         return []
     monkeypatch.setattr(standard, "run_phase", fake_run_phase)
 
@@ -66,17 +68,31 @@ def no_real_backend(monkeypatch):
             pass
     monkeypatch.setattr(standard, "BackfillEngine", lambda settings: _FakeEngine())
 
-    return ran_phases
+    return ran_phases, phase_kwargs
 
 
 @pytest.mark.asyncio
 async def test_run_with_no_phases_argument_runs_all_five(no_real_backend):
+    ran_phases, _ = no_real_backend
     await run()
-    assert len(no_real_backend) == 5
+    assert len(ran_phases) == 5
+
+
+@pytest.mark.asyncio
+async def test_run_passes_start_end_override_to_daily_bars_phase_only(no_real_backend):
+    ran_phases, phase_kwargs = no_real_backend
+    await run(phases={1, 4}, start="2026-12-01", end="2026-12-11")
+    assert ran_phases == ["PHASE 1: Daily OHLCV Bars", "PHASE 4: Hourly Bars, 5yr ({} -> {})".format(standard.FIVE_YEARS_AGO, standard.TODAY)]
+    phase1_kwargs, phase4_kwargs = phase_kwargs
+    assert phase1_kwargs["start"] == "2026-12-01"
+    assert phase1_kwargs["end"] == "2026-12-11"
+    assert phase4_kwargs["start"] == standard.FIVE_YEARS_AGO
+    assert phase4_kwargs["end"] == standard.TODAY
 
 
 @pytest.mark.asyncio
 async def test_run_with_explicit_phases_skips_the_rest(no_real_backend):
+    ran_phases, _ = no_real_backend
     await run(phases={4, 5})
-    assert len(no_real_backend) == 2
-    assert all("PHASE 4" in t or "PHASE 5" in t for t in no_real_backend)
+    assert len(ran_phases) == 2
+    assert all("PHASE 4" in t or "PHASE 5" in t for t in ran_phases)

@@ -35,14 +35,21 @@ spec:
             - {name: MARKET_DATA_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: market-data-api-key}}}
             - {name: FEATURE_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: feature-api-key}}}
             - {name: RISK_RECONCILER_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: risk-reconciler-key}}}
+          # 64Mi/256Mi OOMKilled it in production: a cycle's point-in-time
+          # bars/features response bodies for several symbols plus json
+          # parsing overhead exceed that comfortably.
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {cpu: 300m, memory: 256Mi}
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 300m, memory: 512Mi}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
-          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
-          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+          # Same lesson as Feature Engineering's probe fix: the 1s kubelet
+          # default is too tight when the single uvicorn worker shares its
+          # event loop/GIL with a background thread doing real HTTP calls
+          # under a 300m CPU limit -- that starved even /health/live.
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15, timeoutSeconds: 5}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30, timeoutSeconds: 5}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
