@@ -93,6 +93,21 @@ def fixture(method="mean_variance", sizing="fixed_fractional"):
     return account, batch, market, metadata, request, settings
 
 
+def test_opportunity_batch_accepts_signal_aggregator_diagnostic_fields():
+    # Regression: Signal Aggregator's real /v1/opportunities response
+    # includes excluded/conflicts/method alongside opportunities -- a
+    # StrictModel with extra="forbid" rejected the whole batch over them
+    # (observed live, 2026-12-11: every scheduled rebalance 422'd).
+    OpportunityBatch(
+        contract_version="1",
+        as_of=NOW,
+        opportunities=[],
+        excluded=[{"signal_id": "x", "reasons": ["below_score_threshold"]}],
+        conflicts=[{"symbol": "AAPL", "signals": [], "resolution": "suppressed"}],
+        method="matured live/out_of_sample outcomes; 95% mean and Wilson lower bounds",
+    )
+
+
 def test_covariance_shrinkage_psd_and_deterministic():
     rng = np.random.default_rng(42)
     x = rng.normal(size=(80, 3))

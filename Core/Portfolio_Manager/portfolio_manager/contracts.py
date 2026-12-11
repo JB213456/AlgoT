@@ -167,6 +167,13 @@ class OpportunityBatch(StrictModel):
     contract_version: Literal["1"]
     as_of: datetime
     opportunities: list[Opportunity]
+    # Signal Aggregator's /v1/opportunities already sends these diagnostic-only
+    # fields (why a signal was excluded, batch-level conflict resolution, the
+    # scoring method) -- unused here, but StrictModel's extra="forbid" rejected
+    # the whole response over them (observed live, 2026-12-11).
+    excluded: list[dict] = Field(default_factory=list)
+    conflicts: list[dict] = Field(default_factory=list)
+    method: str | None = None
 
     @field_validator("as_of")
     @classmethod
