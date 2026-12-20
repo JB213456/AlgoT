@@ -190,11 +190,55 @@ class AlpacaProvider(Provider):
             if not page_token:
                 break
 
-    def fetch_trades(self, symbol: str, start: str, end: str) -> AsyncIterator[Sequence[Trade]]:
-        raise DatasetUnavailable("alpaca historical trades endpoint not implemented in this engine")
+    async def fetch_trades(self, symbol: str, start: str, end: str) -> AsyncIterator[Sequence[Trade]]:
+        if classify(symbol).is_crypto:
+            raise DatasetUnavailable("alpaca historical trades endpoint only implemented for stocks here")
+        path = "/v2/stocks/trades"
+        params = {"symbols": symbol, "start": start, "end": end, "limit": 10000, "feed": "iex"}
+        page_token = None
+        while True:
+            params["page_token"] = page_token
+            data = await self._get(path, params)
+            trades_by_symbol = data.get("trades", {})
+            raw_trades = trades_by_symbol.get(symbol, []) if isinstance(trades_by_symbol, dict) else (trades_by_symbol or [])
+            page = [
+                Trade(
+                    provider=self.name, feed="iex", symbol=symbol, timestamp=row["t"],
+                    price=row["p"], size=row.get("s", 0), trade_id=str(row["i"]) if row.get("i") is not None else None,
+                    exchange=row.get("x"), conditions=",".join(row.get("c") or []),
+                )
+                for row in raw_trades
+            ]
+            if page:
+                yield page
+            page_token = data.get("next_page_token")
+            if not page_token:
+                break
 
-    def fetch_quotes(self, symbol: str, start: str, end: str) -> AsyncIterator[Sequence[Quote]]:
-        raise DatasetUnavailable("alpaca historical quotes endpoint not implemented in this engine")
+    async def fetch_quotes(self, symbol: str, start: str, end: str) -> AsyncIterator[Sequence[Quote]]:
+        if classify(symbol).is_crypto:
+            raise DatasetUnavailable("alpaca historical quotes endpoint only implemented for stocks here")
+        path = "/v2/stocks/quotes"
+        params = {"symbols": symbol, "start": start, "end": end, "limit": 10000, "feed": "iex"}
+        page_token = None
+        while True:
+            params["page_token"] = page_token
+            data = await self._get(path, params)
+            quotes_by_symbol = data.get("quotes", {})
+            raw_quotes = quotes_by_symbol.get(symbol, []) if isinstance(quotes_by_symbol, dict) else (quotes_by_symbol or [])
+            page = [
+                Quote(
+                    provider=self.name, feed="iex", symbol=symbol, timestamp=row["t"],
+                    bid_price=row.get("bp", 0.0), bid_size=row.get("bs", 0), ask_price=row.get("ap", 0.0),
+                    ask_size=row.get("as", 0), bid_exchange=row.get("bx"), ask_exchange=row.get("ax"),
+                )
+                for row in raw_quotes
+            ]
+            if page:
+                yield page
+            page_token = data.get("next_page_token")
+            if not page_token:
+                break
 
     def fetch_fundamentals(self, symbol: str) -> AsyncIterator[Sequence[FundamentalRecord]]:
         raise DatasetUnavailable("alpaca does not expose fundamentals on the free market data API")

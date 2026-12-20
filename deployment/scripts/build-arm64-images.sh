@@ -89,6 +89,7 @@ VAULT_ID="$("$TERRAFORM" -chdir="$TF_DIR" output -raw vault_id)"
 # aarch64 -- the failure mode that qemu-built wheels actually produce.
 ALL_SERVICES=(
   "database:$REPO_ROOT/Data/Database:Dockerfile:python -c 'import market_data_db, duckdb, pyarrow; print(\"ok\")'"
+  "database-postgres:$REPO_ROOT/Data/Database/postgres:Dockerfile:postgres --version"
   "ingestion:$REPO_ROOT/Data/Data_Ingestion:Dockerfile:python -c 'import live_ingestion, backfill_engine, ingestion_runtime; print(\"ok\")'"
   "feature-engineering:$REPO_ROOT/Core/Feature_Engineering:Dockerfile:python -c 'import feature_engineering, feature_engineering.api; print(\"ok\")'"
   "risk-management:$REPO_ROOT/Core/Risk_Management:Dockerfile:python -c 'import risk_management, risk_management.api; print(\"ok\")'"

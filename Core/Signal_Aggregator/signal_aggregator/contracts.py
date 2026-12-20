@@ -5,7 +5,17 @@ import math
 import re
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-STRATEGIES = frozenset({'CatalystDrift', 'MomentumResidual', 'LiquidityReversion', 'QualityCompound', 'AdaptiveTrend'})
+# Originally just the first 5 strategies written; Strategies/ has grown to
+# eleven since (see AlgoT/CLAUDE.md's Repository shape). Missing a name here
+# isn't a 4xx a caller can shrug off: strategy_common/daemon.py's POST to
+# this service deliberately doesn't catch its own errors, so a strategy
+# whose name isn't listed here crashes its live Deployment's process on
+# every cycle that actually finds a signal -- confirmed 2026-12-15 for
+# HighLow52W/SectorReversion before this list included them.
+STRATEGIES = frozenset({
+    'CatalystDrift', 'MomentumResidual', 'LiquidityReversion', 'QualityCompound', 'AdaptiveTrend',
+    'LowVolBAB', 'HighLow52W', 'Accruals', 'MacroYieldCurve', 'CorporateActionDrift', 'SectorReversion',
+})
 SYMBOL = re.compile(r'^[A-Z][A-Z0-9.\-]{0,15}$')
 
 class SignalV1(BaseModel):
@@ -59,6 +69,7 @@ class LegacySignal(BaseModel):
     confidence: float
     risk: float | None = None
     estimated_cost: float | None = None
+    liquidity_usd: float | None = Field(default=None, gt=0)
     horizon_days: int
     rationale: str = ''
     metadata: dict = Field(default_factory=dict)
@@ -78,7 +89,7 @@ class LegacySignal(BaseModel):
                         expires_at=emitted + timedelta(days=min(self.horizon_days, 7)),
                         horizon_days=self.horizon_days, confidence=self.confidence,
                         expected_return=self.expected_return, risk=self.risk,
-                        estimated_cost=self.estimated_cost,
+                        estimated_cost=self.estimated_cost, liquidity_usd=self.liquidity_usd,
                         provenance={'source': 'strategy_jsonl_v1', 'as_of': self.as_of,
                                     'rationale': self.rationale, 'metadata': self.metadata})
 

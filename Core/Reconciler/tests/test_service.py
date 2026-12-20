@@ -36,18 +36,25 @@ def test_build_risk_snapshot_tracks_equity_history_and_strategy_peak_across_call
         build_instrument("AAPL", 110.0, AS_OF, "equity", "AAPL", 1_000_000.0, 0.001, 1.1, [0.01] * 61),
         build_instrument("MSFT", 48.0, AS_OF, "equity", "MSFT", 2_000_000.0, 0.001, 1.2, [0.01] * 61),
     ]
+    # equity is cash + sum(quantity * instrument price), not account["equity"]
+    # -- see build_risk_snapshot's comment: Risk Management independently
+    # recomputes it the same way and 422s if the two disagree by more than
+    # ~1bp, so this Reconciler must use that same formula to agree with
+    # itself. 1000 + 2*110 + (-3)*48 = 1076.0.
     snap1 = build_risk_snapshot(ACCOUNT, tagged, [], instruments, state, "r1", AS_OF, portfolio_account_version=1)
-    assert snap1["equity_history"] == [2000.0, 2000.0]
+    assert snap1["equity_history"] == [1076.0, 1076.0]
     assert snap1["daily_start_equity"] == 1950.0
-    assert snap1["weekly_start_equity"] == 2000.0
+    assert snap1["weekly_start_equity"] == 1076.0
     assert snap1["portfolio_account_version"] == 1
     assert snap1["strategy_equity"]["QualityCompound"] == 220.0  # 2 * 110
     assert snap1["strategy_equity"]["unassigned"] == -144.0  # -3 * 48
     assert snap1["strategy_peak_equity"]["QualityCompound"] == 220.0
 
+    # account["equity"] changing (e.g. Alpaca's own mark moving) must NOT
+    # move equity_history when positions/instrument prices didn't.
     account2 = {**ACCOUNT, "equity": "2500.0"}
     snap2 = build_risk_snapshot(account2, tagged, [], instruments, state, "r2", AS_OF, portfolio_account_version=2)
-    assert snap2["equity_history"] == [2000.0, 2500.0]
+    assert snap2["equity_history"] == [1076.0, 1076.0]
     # strategy market value unchanged (same prices/positions) so peak stays the same
     assert snap2["strategy_peak_equity"]["QualityCompound"] == 220.0
 

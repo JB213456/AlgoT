@@ -284,7 +284,27 @@ def create_app(settings=None, sources=None, risk_gateway=None):
                 return no_trade(
                     {"status": "no_trade", "reason": "no opportunities or positions"}
                 )
-            market = sources.market(symbols, request.as_of)
+            try:
+                market = sources.market(symbols, request.as_of)
+            except InsufficientData as exc:
+                # A symbol with an unadjusted split in the return window
+                # would corrupt the covariance estimate for everyone --
+                # drop just that symbol's opportunities and retry once,
+                # rather than aborting the whole rebalance over one bad
+                # symbol (observed live, 2026-12-15: NOW's split blocked
+                # every opportunity, not only NOW's).
+                bad = exc.symbols or set()
+                if not bad or settings.hedge_symbol in bad:
+                    raise
+                batch.opportunities = [
+                    o for o in batch.opportunities if o.symbol not in bad
+                ]
+                symbols = sorted(set(symbols) - bad)
+                if not symbols:
+                    return no_trade(
+                        {"status": "no_trade", "reason": "no opportunities or positions"}
+                    )
+                market = sources.market(symbols, request.as_of)
             meta = store.metadata_as_of(
                 symbols + [settings.hedge_symbol], request.as_of
             )

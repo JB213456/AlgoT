@@ -17,6 +17,17 @@ class Settings:
     feature_api_key: str = ""
     risk_url: str = ""
     risk_api_key: str = ""
+    # Optional: when set, run_cycle also builds instrument data for symbols
+    # Signal Aggregator currently has an opportunity for, not only symbols
+    # already held. Without this, Risk Management can never approve a
+    # brand-new position -- its instruments snapshot only ever covered
+    # symbols the broker already reports a position in, so every first buy
+    # of a symbol 422'd/rejected as UNSUPPORTED_INSTRUMENT, structurally,
+    # regardless of anything upstream (observed live, 2026-12-15: the
+    # first real sized order this system ever produced was rejected this
+    # way). Left empty, behavior is unchanged from before this existed.
+    aggregator_url: str = ""
+    aggregator_api_key: str = ""
     hedge_symbol: str = "SPY"
     poll_seconds: int = 60
     min_history: int = 61
@@ -36,6 +47,8 @@ class Settings:
             "feature_api_key": "FEATURE_API_KEY",
             "risk_url": "RISK_URL",
             "risk_api_key": "RISK_RECONCILER_KEY",
+            "aggregator_url": "AGGREGATOR_URL",
+            "aggregator_api_key": "AGGREGATOR_API_KEY",
             "hedge_symbol": "RECONCILER_HEDGE_SYMBOL",
             "poll_seconds": "RECONCILER_POLL_SECONDS",
             "min_history": "RECONCILER_MIN_HISTORY",

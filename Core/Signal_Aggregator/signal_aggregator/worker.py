@@ -36,6 +36,46 @@ class MarketReader:
             self.client.close()
 
 
+class PortfolioManagerClient:
+    def __init__(self, url, key, client=None):
+        self.client = client or httpx.Client(base_url=url.rstrip('/'), timeout=30,
+                                               headers={'X-API-Key': key})
+        self.owned = client is None
+
+    def rebalance(self, now):
+        body = {'contract_version': '1', 'request_id': f'signal-{int(now.timestamp())}',
+                'as_of': now.isoformat(), 'reason': 'signal'}
+        response = self.client.post('/v1/rebalances', json=body)
+        response.raise_for_status()
+        return response.json()
+
+    def close(self):
+        if self.owned:
+            self.client.close()
+
+
+def maybe_trigger_rebalance(store, portfolio, cooldown_seconds, now):
+    """Fire at most one signal-driven rebalance per cooldown window, and only
+    when a signal has arrived since the last trigger -- this coalesces every
+    signal that lands between worker ticks (or during the cooldown) into a
+    single /v1/rebalances call instead of one per signal."""
+    arrived = store.signal_arrived_at()
+    if arrived is None:
+        return
+    triggered = store.rebalance_triggered_at()
+    if triggered is not None and arrived <= triggered:
+        return
+    if triggered is not None and now.timestamp() - triggered < cooldown_seconds:
+        return
+    try:
+        result = portfolio.rebalance(now)
+    except httpx.HTTPError as exc:
+        log.warning('rebalance trigger failed: %s', exc)
+        return
+    store.mark_rebalance_triggered(now)
+    log.info('signal-driven rebalance triggered: %s', result.get('status', result))
+
+
 def ingest_files(directory, store, now=None, max_lines=1000):
     """Cursor advances after each complete line; replay is safe after a crash."""
     now = now or datetime.now(timezone.utc)
@@ -153,7 +193,7 @@ class Worker:
         self.thread = None
 
     def start(self):
-        if not self.settings.signal_dir and not self.settings.market_data_url:
+        if not self.settings.signal_dir and not self.settings.market_data_url and not self.settings.portfolio_manager_url:
             return
         self.thread = threading.Thread(target=self.run, name='aggregator-worker', daemon=True)
         self.thread.start()
@@ -161,6 +201,7 @@ class Worker:
     def run(self):
         store = Store(self.settings.db_path)
         reader = MarketReader(self.settings.market_data_url, self.settings.market_data_api_key) if self.settings.market_data_url else None
+        portfolio = PortfolioManagerClient(self.settings.portfolio_manager_url, self.settings.portfolio_manager_api_key) if self.settings.portfolio_manager_url else None
         try:
             while not self.stop.is_set():
                 try:
@@ -168,12 +209,17 @@ class Worker:
                         log.info('signal import %s', ingest_files(self.settings.signal_dir, store))
                     if reader:
                         log.info('market observation %s', observe_pending(store, reader))
+                    if portfolio:
+                        maybe_trigger_rebalance(store, portfolio, self.settings.rebalance_cooldown_seconds,
+                                                 datetime.now(timezone.utc))
                 except Exception:
                     log.exception('worker cycle failed')
                 self.stop.wait(self.settings.worker_interval_seconds)
         finally:
             if reader:
                 reader.close()
+            if portfolio:
+                portfolio.close()
             store.close()
 
     def close(self):

@@ -245,11 +245,14 @@ variable "container_repositories" {
   # the tenancy root compartment instead -- outside this module, and
   # outside what registry-gc.sh's compartment-scoped scan could see
   # (found live, 2026-12-11; moved into this compartment and imported into
-  # this resource to match).
+  # this resource to match). algot-strategies hit the same gap (found live,
+  # 2026-12-13) -- its build has always been a manual, out-of-band push with
+  # no build-arm64-images.sh support, so it was never added here either.
   default = [
     "algot-database", "algot-ingestion", "algot-toolbox",
     "algot-execution-engine", "algot-feature-engineering",
     "algot-portfolio-manager", "algot-reconciler",
     "algot-risk-management", "algot-signal-aggregator",
+    "algot-strategies",
   ]
 }

@@ -98,8 +98,19 @@ spec:
               value: /tmp/live_ingestion_heartbeat
             - name: LIVE_DB_FLUSH_INTERVAL_SECONDS
               value: "5"
+            # 60s was too tight once the websocket actually carried real
+            # volume (ALPACA_WS_MAX_SYMBOLS fixed 2026-12-15, see the
+            # comment on that var below): sustained real tick volume for
+            # even 6 liquid symbols is CPU-bound enough on this container's
+            # 600m limit to delay the single asyncio event loop's heartbeat
+            # tick past 60s under normal load, not just under a hang, so the
+            # liveness probe was crash-looping a healthy, busy process every
+            # few minutes. 180s is a mitigation, not the real fix -- the
+            # real fix is moving the heartbeat write off the event loop
+            # (e.g. a dedicated thread) so it can't be starved by CPU-bound
+            # coroutines at all; not done yet.
             - name: LIVE_HEARTBEAT_MAX_STALENESS_SECONDS
-              value: "60"
+              value: "180"
             - name: BACKFILL_DB_PATH
               value: /data/backfill_coverage/market_data.sqlite3
             - name: LOG_LEVEL
@@ -110,12 +121,21 @@ spec:
             # crypto stream wired up, so those two still have no live
             # coverage after the backfill and need a separate fix.
             # NOTE: this list is longer than Alpaca's free-tier IEX
-            # websocket cap of 30 symbols per connection (error 405) and
-            # its 1-connection-per-account cap (error 406) rules out
-            # sharding across sockets. live_ingestion now only subscribes
-            # the first ALPACA_WS_MAX_SYMBOLS (default 30) over the
-            # websocket; the rest are still covered, just via the REST
-            # poller's interval instead of real time. Order matters here.
+            # websocket cap of 30 total subscription SLOTS per connection
+            # (error 405 "symbol limit exceeded"), and its
+            # 1-connection-per-account cap (error 406) rules out sharding
+            # across sockets. The slot cap is not 30 symbols: alpaca-py
+            # subscribes 5 channels per symbol (trades/quotes/bars plus two
+            # it silently adds, corrections/cancelErrors), so the real
+            # ceiling is 30 / 5 = 6 symbols -- confirmed empirically
+            # 2026-12-15 after every connection attempt failed with the old
+            # ALPACA_WS_MAX_SYMBOLS default of 30 (150 slots requested).
+            # live_ingestion only subscribes the first ALPACA_WS_MAX_SYMBOLS
+            # over the websocket; the rest are still covered, just via the
+            # REST poller's interval instead of real time. Order matters
+            # here.
+            - name: ALPACA_WS_MAX_SYMBOLS
+              value: "6"
             - name: ALPACA_SYMBOLS
               value: AAPL,ABBV,ABT,ADBE,ADI,AMAT,AMD,AMGN,AMT,AMZN,APD,AVGO,BA,BAC,BIL,BKNG,BLK,C,CAT,CHTR,CL,CMCSA,COP,COST,CRM,CVX,DBC,DE,DIA,DIS,DUK,EA,EEM,EFA,EOG,F,FCX,FDX,GE,GILD,GIS,GLD,GM,GOOGL,GS,HAL,HD,HON,HYG,IBM,IEF,INTC,IWM,JNJ,JPM,KHC,KLAC,KMB,KO,LIN,LLY,LMT,LOW,LQD,LRCX,MA,MCD,MCHP,MDLZ,META,MPC,MRK,MRVL,MS,MSFT,MU,NEE,NEM,NFLX,NKE,NUE,NVDA,ON,ORCL,OXY,PEP,PFE,PG,PLD,PSX,QCOM,QQQ,RTX,SBUX,SCHW,SHY,SLB,SLV,SMH,SO,SPY,T,TLT,TMO,TMUS,TSLA,TXN,UNH,UNP,UPS,USO,UUP,V,VLO,VZ,WFC,WMT,WTI,XLB,XLC,XLE,XLF,XLI,XLK,XLP,XLRE,XLU,XLV,XLY,XOM
             # Bounded queue: caps memory if the database is slow or

@@ -27,6 +27,82 @@ def test_health_responds_ok_while_the_db_lock_is_held_by_another_request(client)
         db._lock.release()
 
 
+def test_write_returns_503_instead_of_blocking_when_the_db_lock_is_held(client):
+    # Without a bounded wait here, a write call stuck on the lock pins a
+    # FastAPI threadpool worker for as long as whoever holds the lock does
+    # -- enough concurrent writers starve the pool, and even /health can no
+    # longer get a worker to run on (observed live, 2026-12-16: a 172-symbol
+    # quotes backfill crash-looped the DB for 8h this way).
+    from server.unified_app import get_db
+    db = get_db()
+    bar = {
+        "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+        "timestamp": "2024-01-02T14:30:00Z", "open": 1, "high": 2, "low": 0.5,
+        "close": 1.5, "volume": 100.0, "trade_count": 10, "vwap": 1.5,
+    }
+    body = {"provider": "alpaca", "source": "backfill", "records": [bar]}
+
+    assert db._lock.acquire(timeout=1.0)
+    try:
+        resp = client.post("/v1/datasets/bars/write", json=body)
+        assert resp.status_code == 503
+    finally:
+        db._lock.release()
+
+    resp = client.post("/v1/datasets/bars/write", json=body)
+    assert resp.status_code == 200
+    assert resp.json()["rows_written"] == 1
+
+
+def test_write_returns_503_on_a_postgres_serialization_conflict(client):
+    # By design (postgres_backend.py's write() runs its dedup check in a
+    # SERIALIZABLE transaction): a real conflict between concurrent
+    # writers is expected to happen sometimes, and the loser must retry
+    # rather than get a bare 500 -- see the write() route's mapping.
+    import psycopg2.errors
+
+    from server.unified_app import get_db
+
+    class _ConflictingDb:
+        def write(self, *a, **kw):
+            raise psycopg2.errors.SerializationFailure("could not serialize access")
+
+    client.app.dependency_overrides[get_db] = lambda: _ConflictingDb()
+    try:
+        bar = {
+            "symbol": "AAPL", "asset_class": "equity", "timeframe": "1Min",
+            "timestamp": "2024-01-02T14:30:00Z", "open": 1, "high": 2, "low": 0.5,
+            "close": 1.5, "volume": 100.0, "trade_count": 10, "vwap": 1.5,
+        }
+        resp = client.post("/v1/datasets/bars/write",
+                           json={"provider": "alpaca", "source": "backfill", "records": [bar]})
+        assert resp.status_code == 503
+    finally:
+        client.app.dependency_overrides.pop(get_db, None)
+
+
+def test_pool_exhaustion_returns_503_instead_of_crashing(client):
+    # Regression test for the live incident (2026-12-17): a burst of real
+    # concurrent requests exhausted the postgres connection pool and the
+    # resulting PoolError propagated as a bare, unhandled 500 -- dropping
+    # live-ingestion records with no retry. The global exception handler
+    # must turn this into a retryable 503 on any route, not just write().
+    import psycopg2.pool
+
+    from server.unified_app import get_db
+
+    class _ExhaustedDb:
+        def coverage(self, *a, **kw):
+            raise psycopg2.pool.PoolError("connection pool exhausted")
+
+    client.app.dependency_overrides[get_db] = lambda: _ExhaustedDb()
+    try:
+        resp = client.get("/v1/datasets/bars/coverage")
+        assert resp.status_code == 503
+    finally:
+        client.app.dependency_overrides.pop(get_db, None)
+
+
 def test_enqueue_is_idempotent_and_claim_respects_priority(client):
     body = {"provider": "alpaca", "dataset": "bars", "symbol": "AAPL",
             "start": "2024-01-01T00:00:00Z", "end": "2024-01-02T00:00:00Z", "timeframe": "1Min"}
@@ -113,6 +189,52 @@ def test_point_in_time_endpoint_filters_by_timeframe(client):
     assert rows[0]["timeframe"] == "1Day"
 
 
+def test_exclude_raw_drops_the_column_without_an_explicit_columns_list(client):
+    # Feature Engineering and Portfolio Manager both read up to 250k rows
+    # at once and never touch `raw` (the full provider payload, the
+    # biggest column on a heavy row) -- exclude_raw lets them drop it
+    # without hardcoding a column list that goes stale as schema.py
+    # changes (see unified_app.py's _read_kwargs).
+    bar = {"symbol": "AAPL", "asset_class": "equity", "timeframe": "1Day",
+           "timestamp": "2024-01-02T00:00:00Z", "open": 99.0, "high": 101.0, "low": 98.5,
+           "close": 100.0, "volume": 1000.0, "trade_count": 50, "vwap": 99.8,
+           "raw": '{"big": "payload"}'}
+    client.post("/v1/datasets/bars/write", json={"provider": "alpaca", "source": "backfill", "records": [bar]})
+
+    response = client.post("/v1/datasets/bars/point-in-time", json={
+        "symbols": ["AAPL"], "as_of": "2099-01-01T00:00:00Z", "exclude_raw": True,
+    })
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    assert "raw" not in rows[0]
+    assert rows[0]["close"] == 100.0
+
+    # An explicit columns list still wins, exclude_raw or not.
+    response = client.post("/v1/datasets/bars/point-in-time", json={
+        "symbols": ["AAPL"], "as_of": "2099-01-01T00:00:00Z", "exclude_raw": True,
+        "columns": ["symbol", "raw"],
+    })
+    rows = response.json()["rows"]
+    assert len(rows) == 1
+    assert set(rows[0]) == {"symbol", "raw"}
+
+
+def test_an_unspecified_limit_is_capped_instead_of_unbounded(client):
+    # A caller that omits `limit` used to mean "fetch the entire table" --
+    # unified-db was observed OOM-killed (2Gi ceiling, unraisable) in a
+    # pattern consistent with exactly this (see _MAX_UNBOUNDED_READ_ROWS'
+    # comment in unified_app.py). Every real caller in this repo already
+    # sets an explicit limit, so this only changes the no-limit case.
+    from server.unified_app import ReadRequest, _MAX_UNBOUNDED_READ_ROWS, _read_kwargs
+    from market_data_db.schema import Dataset
+
+    kwargs = _read_kwargs(Dataset.BARS, ReadRequest())
+    assert kwargs["limit"] == _MAX_UNBOUNDED_READ_ROWS
+
+    kwargs = _read_kwargs(Dataset.BARS, ReadRequest(limit=10))
+    assert kwargs["limit"] == 10
+
+
 def test_aggregate_bars_endpoint_derives_hourly_bars(client):
     base = "2024-01-02T14:00:00Z"
     bars = [
@@ -175,6 +297,76 @@ def test_purge_provider_endpoint_removes_only_that_providers_rows(client):
                        "rows_removed": 1, "coverage_rows_rebuilt": 1}
     remaining = client.post("/v1/datasets/bars/read", json={"dedup": None}).json()["rows"]
     assert [r["provider"] for r in remaining] == ["alpaca"]
+
+
+def test_health_works_on_a_backend_whose_connection_has_no_execute_method(client):
+    # Regression test for the live crash (2026-12-17): health() used to
+    # branch on hasattr(db, "_lock") to tell DuckDB and postgres apart,
+    # which broke the moment postgres also (briefly) had a `_lock` -- it
+    # took the DuckDB branch and called `db._con.execute(...)`, which
+    # psycopg2 connections don't have. health() now branches on the
+    # backend's actual type and calls postgres_backend.py's `ping()` for
+    # the postgres path, which opens its own connection outside the
+    # shared pool (a second regression, also 2026-12-17: going through the
+    # pool here meant /health hung right along with everything else
+    # whenever the pool itself was saturated, which got a healthy pod
+    # killed by the liveness probe).
+    from server.unified_app import get_db
+
+    class _FakePostgresDb:
+        def ping(self, timeout: float = 2.0) -> None:
+            pass
+
+    client.app.dependency_overrides[get_db] = lambda: _FakePostgresDb()
+    try:
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "path": "postgres"}
+    finally:
+        client.app.dependency_overrides.pop(get_db, None)
+
+
+def test_storage_status_falls_back_to_the_shared_mount_without_a_duckdb_path():
+    # The postgres backend has no `config.path` (just a `dsn`) -- storage
+    # status must fall back to the shared PVC mount instead of crashing.
+    from pathlib import Path
+
+    from server.unified_app import _storage_root
+
+    class _FakePostgresDb:
+        pass
+
+    assert _storage_root(_FakePostgresDb()) == Path("/data")
+
+
+def test_storage_status_works_on_a_backend_without_a_duckdb_path(client, tmp_path, monkeypatch):
+    from server.unified_app import get_db
+
+    class _FakePostgresDb:
+        pass
+
+    monkeypatch.setenv("STORAGE_STATUS_PATH", str(tmp_path))
+    client.app.dependency_overrides[get_db] = lambda: _FakePostgresDb()
+    try:
+        response = client.get("/v1/storage/status")
+        assert response.status_code == 200
+        assert response.json()["total_bytes"] > 0
+    finally:
+        client.app.dependency_overrides.pop(get_db, None)
+
+
+def test_create_backup_501s_on_a_backend_without_backup(client):
+    from server.unified_app import get_db
+
+    class _FakePostgresDb:
+        pass
+
+    client.app.dependency_overrides[get_db] = lambda: _FakePostgresDb()
+    try:
+        response = client.post("/v1/backups")
+        assert response.status_code == 501
+    finally:
+        client.app.dependency_overrides.pop(get_db, None)
 
 
 def test_requires_api_key(client):

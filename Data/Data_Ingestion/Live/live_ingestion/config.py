@@ -40,14 +40,21 @@ class Settings:
     symbols: tuple[str, ...] = ()
     subscriptions: FrozenSet[str] = field(default_factory=frozenset)
     ws_data_timeout: Optional[float] = None
-    # Alpaca's free/unfunded IEX websocket plan caps a single connection's
-    # symbol subscriptions at 30 (error 405 "symbol limit exceeded" above
-    # that) and caps concurrent connections at 1 (error 406), so splitting
-    # across multiple sockets isn't an option on this tier either. Symbols
-    # beyond this cap simply don't get a websocket subscription; the REST
-    # poller already requests every configured symbol regardless, so they
-    # still get covered, just at REST's poll interval instead of real-time.
-    ws_max_symbols: int = 30
+    # Alpaca's free/unfunded IEX websocket plan caps a single connection at
+    # 30 total subscription SLOTS (error 405 "symbol limit exceeded" above
+    # that), not 30 symbols -- alpaca-py subscribes 5 channels per symbol
+    # whenever any of trades/quotes/bars is requested (it silently adds
+    # `corrections` and `cancelErrors` alongside whatever's asked for), so
+    # the real symbol ceiling is 30 / 5 = 6. The previous default of 30 here
+    # requested 150 slots and failed every single connection attempt with
+    # error 405 (confirmed empirically 2026-12-15: 5 symbols connected
+    # cleanly, 6 connected cleanly, the old default of 30 never did). It
+    # also caps concurrent connections at 1 (error 406), so splitting across
+    # multiple sockets isn't an option on this tier either. Symbols beyond
+    # this cap simply don't get a websocket subscription; the REST poller
+    # already requests every configured symbol regardless, so they still
+    # get covered, just at REST's poll interval instead of real-time.
+    ws_max_symbols: int = 6
     rest_poll_interval_seconds: float = 10.0
     rest_rate_limit_per_minute: int = 200
     health_log_interval_seconds: float = 30.0

@@ -25,7 +25,7 @@ def test_real_unified_db_snapshot_and_feature_client(tmp_path):
                                       "timestamp": first.isoformat(), "active": True,
                                       "exchange": "X", "name": "ABC", "currency": "USD",
                                       "backfill_group": "standard", "preferred_provider": None,
-                                      "coverage_start": None}],
+                                      "coverage_start": None, "sector": None}],
                  provider="test", source="backfill")
         snapshot = datetime.now(timezone.utc)
 

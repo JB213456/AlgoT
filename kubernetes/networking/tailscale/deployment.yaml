@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tailscale-subnet-router
+  namespace: algot-tailscale
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: tailscale-subnet-router}
+  template:
+    metadata:
+      labels: {app: tailscale-subnet-router}
+    spec:
+      containers:
+        - name: tailscale
+          image: docker.io/tailscale/tailscale:stable
+          env:
+            - name: TS_AUTHKEY
+              valueFrom: {secretKeyRef: {name: tailscale-authkey, key: authkey}}
+            # Advertises only the API server's private endpoint, not the
+            # whole /28 -- the route an operator approves in the Tailscale
+            # admin console should be exactly what this is for, nothing
+            # wider.
+            - {name: TS_ROUTES, value: "10.0.0.3/32"}
+            - {name: TS_HOSTNAME, value: "algot-oke-api-router"}
+            - {name: TS_STATE_DIR, value: "/var/lib/tailscale"}
+            # Disables containerboot's default of storing state in a
+            # Kubernetes Secret (which needs RBAC this pod doesn't have) --
+            # falls back to the plain file state dir above.
+            - {name: TS_KUBE_SECRET, value: ""}
+            # Default routing mode (kernel TUN, not --tun=userspace-networking):
+            # subnet routing needs real packet forwarding, which userspace
+            # mode cannot do.
+            - {name: TS_ACCEPT_DNS, value: "false"}
+          securityContext:
+            capabilities: {add: [NET_ADMIN, NET_RAW]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          volumeMounts:
+            - {name: tun, mountPath: /dev/net/tun}
+            # emptyDir, not a PVC: see namespace.yaml's note on the
+            # cluster's Always Free block-storage budget. A pod restart
+            # re-registers as a new tailnet device, needing one more
+            # route approval in the admin console.
+            - {name: state, mountPath: /var/lib/tailscale}
+      volumes:
+        - name: tun
+          hostPath: {path: /dev/net/tun, type: CharDevice}
+        - name: state
+          emptyDir: {sizeLimit: 32Mi}

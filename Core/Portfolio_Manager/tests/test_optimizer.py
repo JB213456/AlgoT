@@ -108,6 +108,89 @@ def test_opportunity_batch_accepts_signal_aggregator_diagnostic_fields():
     )
 
 
+def test_opportunity_contribution_accepts_signal_aggregator_diagnostic_fields():
+    # Regression: Signal Aggregator's real contribution/opportunity payloads
+    # also repeat symbol/direction/score/freshness/expires_at/market_regime/
+    # expected_return_claim/explanation at the nested level -- unused here,
+    # but StrictModel's extra="forbid" rejected the whole batch over them the
+    # instant any real opportunity existed (observed live, 2026-12-15: never
+    # triggered before because bootstrap_mode had never produced one).
+    OpportunityBatch(
+        contract_version="1",
+        as_of=NOW,
+        opportunities=[
+            {
+                "symbol": "AAPL",
+                "direction": "buy",
+                "score": 0.4,
+                "combined_confidence_lower_bound": 0.8,
+                "expires_at": (NOW + timedelta(days=1)).isoformat(),
+                "explanation": "Ranked by conservative observed net edge.",
+                "contributions": [
+                    {
+                        "signal_id": "sig-1",
+                        "strategy": "HighLow52W",
+                        "horizon_days": 5,
+                        "calibrated_confidence_lower_bound": 0.8,
+                        "reliability_lower_bound": 0.75,
+                        "empirical_mean_return": 0.03,
+                        "conservative_net_edge": 0.01,
+                        "estimated_cost": 0.001,
+                        "liquidity_usd": 10_000_000,
+                        "sample_count": 0,
+                        "provenance": {},
+                        "bootstrap": True,
+                        "symbol": "AAPL",
+                        "direction": "buy",
+                        "score": 0.4,
+                        "freshness": 0.99,
+                        "expires_at": (NOW + timedelta(days=1)).isoformat(),
+                        "market_regime": None,
+                        "expected_return_claim": 0.02,
+                    }
+                ],
+            }
+        ],
+    )
+
+
+def test_optimise_trusts_bootstrap_contribution_with_no_sample_history():
+    # A brand-new strategy's bootstrap=True contribution (Signal
+    # Aggregator's paper-only bootstrap_mode, see signal_aggregator/
+    # engine.py) has sample_count=0 by construction -- the ordinary
+    # sample_count>=30 floor below must not apply to it, or paper trading
+    # could never produce a first trade for any new strategy (observed
+    # live, 2026-12-15).
+    account, batch, market, metadata, request, settings = fixture()
+    batch.opportunities[0].contributions[0].sample_count = 0
+    batch.opportunities[0].contributions[0].bootstrap = True
+    result = optimise(account, batch, market, metadata, request, settings)
+    assert result["status"] == "proposed", result
+
+
+def test_from_env_refuses_non_paper_trading_mode(monkeypatch):
+    from portfolio_manager.config import Settings as ConfigSettings
+
+    monkeypatch.setenv("PORTFOLIO_TRADING_MODE", "live")
+    with pytest.raises(ValueError, match="live trading is unavailable"):
+        ConfigSettings.from_env()
+
+
+def test_optimise_rejects_bootstrap_contribution_outside_paper_mode():
+    # Fail-closed even though the upstream payload claims bootstrap=True --
+    # this service's own trading_mode must independently agree it's paper
+    # before trusting an unvalidated contribution (same defense-in-depth
+    # as Execution_Engine's config and Signal Aggregator's bootstrap_mode).
+    from dataclasses import replace
+
+    account, batch, market, metadata, request, settings = fixture()
+    settings = replace(settings, trading_mode="live")
+    batch.opportunities[0].contributions[0].sample_count = 0
+    batch.opportunities[0].contributions[0].bootstrap = True
+    with pytest.raises(InsufficientData, match="unvalidated expected return"):
+        optimise(account, batch, market, metadata, request, settings)
+
+
 def test_covariance_shrinkage_psd_and_deterministic():
     rng = np.random.default_rng(42)
     x = rng.normal(size=(80, 3))

@@ -113,5 +113,19 @@ class Store:
     def set_worker_position(self, value):
         self.db.execute("INSERT INTO worker_state VALUES ('outcome_position',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (value,))
 
+    def signal_arrived_at(self):
+        row = self.db.execute("SELECT value FROM worker_state WHERE key='signal_arrived_at'").fetchone()
+        return row['value'] if row else None
+
+    def mark_signal_arrived(self, when):
+        self.db.execute("INSERT INTO worker_state VALUES ('signal_arrived_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (int(when.timestamp()),))
+
+    def rebalance_triggered_at(self):
+        row = self.db.execute("SELECT value FROM worker_state WHERE key='rebalance_triggered_at'").fetchone()
+        return row['value'] if row else None
+
+    def mark_rebalance_triggered(self, when):
+        self.db.execute("INSERT INTO worker_state VALUES ('rebalance_triggered_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (int(when.timestamp()),))
+
     def close(self):
         self.db.close()

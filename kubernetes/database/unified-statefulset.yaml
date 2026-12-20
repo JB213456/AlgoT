@@ -1,5 +1,10 @@
-# Unified database. It writes only under /data/unified on the protected PVC.
-# The old API is scaled to zero, so the PVC is free to follow this pod.
+# Unified database. Backed by Postgres (/data/postgres) since the
+# 2026-12-17 cutover; /data/unified held the pre-cutover DuckDB file as a
+# safety-net snapshot until it was deleted 2026-12-18 once the Postgres
+# path had run clean through three real bug fixes -- see CLAUDE.md. The
+# init container that used to assert that file and .migration-verified
+# existed before every startup was removed in the same change, since it
+# would otherwise fail every future pod restart once the file was gone.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -33,21 +38,6 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-      initContainers:
-        - name: verified-migration
-          image: __DATABASE_IMAGE__
-          command: [python, -c, "from pathlib import Path; assert Path('/data/unified/.migration-verified').is_file(); assert Path('/data/unified/market_data.duckdb').is_file()"]
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL] }
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { cpu: 100m, memory: 128Mi }
-          volumeMounts:
-            - name: data
-              mountPath: /data
-              readOnly: true
       containers:
         - name: unified-db
           image: __DATABASE_IMAGE__
@@ -76,6 +66,24 @@ spec:
                 secretKeyRef:
                   name: market-data-db-auth
                   key: api-keys
+            - name: UNIFIED_DB_BACKEND
+              value: postgres
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: user }
+            - name: PGPASS
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: password }
+            - name: PGDB
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: db }
+            - name: DATABASE_URL
+              # Same pod, same network namespace as the postgres-backend
+              # sidecar below -- 127.0.0.1 reaches it directly, no Service
+              # needed. $(VAR) expands against the env vars defined above
+              # in this same container (no shell interpolation available
+              # since `command` below bypasses the image's entrypoint.sh).
+              value: "postgresql://$(PGUSER):$(PGPASS)@127.0.0.1:5432/$(PGDB)"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -92,14 +100,115 @@ spec:
             httpGet: { path: /health, port: http }
             periodSeconds: 10
             timeoutSeconds: 5
+            failureThreshold: 6
           livenessProbe:
+            # /health grabs a connection from the Postgres pool
+            # (db._connection()), which can briefly stall under real
+            # concurrent read/write load even though the process itself
+            # is healthy -- the default failureThreshold of 3 over this
+            # probe's 20s period means one ~60s rough patch kills the
+            # container outright (observed live, 2026-12-17: repeated
+            # "failed liveness probe" restarts, exitCode 137, that were
+            # misread as OOM at first since the exit code looks the same;
+            # memory.current never got anywhere near the 2Gi limit at the
+            # time of any of them). Same fix already applied to
+            # postgres-backend's own liveness probe below for the
+            # identical reason -- a brief slow beat shouldn't restart a
+            # healthy process, only a sustained one should.
             httpGet: { path: /health, port: http }
             periodSeconds: 20
             timeoutSeconds: 5
+            failureThreshold: 6
           volumeMounts:
             - name: data
               mountPath: /data
             - name: tmp
+              mountPath: /tmp
+        # Phase 1 of the DuckDB -> Postgres migration: a sidecar sharing
+        # this pod and its existing PVC (under its own /data/postgres
+        # subdirectory, so it can't collide with the duckdb container's
+        # /data/unified) rather than provisioning a new OCI block volume --
+        # the existing one has ~55 GB free and a new volume would need
+        # OCI's 50 GB minimum, which there is no Always-Free headroom left
+        # for. Not referenced by anything live yet.
+        - name: postgres-backend
+          image: __DATABASE_POSTGRES_IMAGE__
+          imagePullPolicy: IfNotPresent
+          # This container is capped at 1 CPU (namespace LimitRange). Parallel
+          # query workers are pure coordination overhead with only one core
+          # to actually run on, and heavy concurrent reads (ROW_NUMBER()
+          # dedup, bar aggregation) spawning them saturated it badly enough
+          # that even `pg_isready` timed out, triggering a liveness-probe
+          # restart (observed live, 2026-12-17: "terminating connection due
+          # to administrator command" across every backend, exit code 0 --
+          # a graceful SIGTERM shutdown, not an OOM kill). Disabling
+          # parallelism here removes that overhead; it was never buying
+          # anything on a single core.
+          args: ["-c", "max_parallel_workers_per_gather=0", "-c", "max_parallel_workers=0"]
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: PGDATA
+              value: /data/postgres/pgdata
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: user }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: password }
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef: { name: market-data-db-postgres-auth, key: db }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            # Raised from 1 CPU (2026-12-17): parallel workers are
+            # disabled above, so a single backend can't use more than one
+            # core -- but the connection pool runs up to 12 backends
+            # concurrently, and squeezing all of them into one core's
+            # worth of CPU time was the actual cause of queries that
+            # should take milliseconds instead taking minutes under real
+            # concurrent read/write load (confirmed via pg_stat_activity
+            # showing many simultaneously-active queries, not one runaway
+            # query). algot-data's ResourceQuota/LimitRange were raised to
+            # match (kubernetes/namespaces/algot-data.yaml) -- there was
+            # genuine unused headroom in the namespace's own limits.cpu
+            # quota (3900m used of 4500m) to reassign here rather than
+            # needing more from the node/cluster.
+            # Raised again 1500m -> 2000m (2026-12-18): still measurably
+            # CPU-throttled (cpu.stat nr_throttled>0) with only 7/12 pool
+            # connections active during a quotes backfill -- the container
+            # limit itself, not connection count, was the remaining
+            # ceiling. Kept well under the node's ~1830m allocatable to
+            # preserve algot-core's reserved CPU share for live paper
+            # trading on these same two nodes.
+            limits: { cpu: 2000m, memory: 1Gi }
+          readinessProbe:
+            exec: { command: [pg_isready, -U, postgres] }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            # A brief CPU-saturation spike under real concurrent query load
+            # (this container is capped at 1 CPU) can make even pg_isready
+            # slow without the server actually being unhealthy; a higher
+            # failureThreshold means one slow beat doesn't trigger a
+            # restart, only a sustained one does (observed live,
+            # 2026-12-17: the default threshold of 3 restarted it mid-burst).
+            exec: { command: [pg_isready, -U, postgres] }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: postgres-run
+              mountPath: /var/run/postgresql
+            - name: postgres-tmp
               mountPath: /tmp
       volumes:
         - name: data
@@ -108,3 +217,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 512Mi
+        - name: postgres-run
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: postgres-tmp
+          emptyDir:
+            sizeLimit: 256Mi

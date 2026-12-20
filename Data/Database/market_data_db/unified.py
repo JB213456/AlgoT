@@ -22,7 +22,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from .schema import Dataset, DatasetSpec, get_spec
+from .schema import Dataset, DatasetSpec, get_spec, sql_type as _sql_type
 from .timestamps import now_utc, parse_utc_series
 
 RecordsLike = Sequence[Mapping[str, Any]] | pd.DataFrame | pa.Table
@@ -38,27 +38,6 @@ class UnifiedDBConfig:
 
     def __post_init__(self) -> None:
         self.path = Path(self.path).expanduser().resolve()
-
-
-def _sql_type(field: pa.Field) -> str:
-    kind = field.type
-    if pa.types.is_string(kind):
-        return "VARCHAR"
-    if pa.types.is_float64(kind):
-        return "DOUBLE"
-    if pa.types.is_int64(kind):
-        return "BIGINT"
-    if pa.types.is_int32(kind):
-        return "INTEGER"
-    if pa.types.is_boolean(kind):
-        return "BOOLEAN"
-    if pa.types.is_date32(kind):
-        return "DATE"
-    if pa.types.is_timestamp(kind):
-        # Epoch nanoseconds retain the precision of trades and quotes. DuckDB
-        # TIMESTAMPTZ and Python datetime both round to microseconds.
-        return "BIGINT"
-    raise TypeError(f"unsupported field type: {field}")
 
 
 def _ns(value: Any) -> int:
@@ -425,6 +404,12 @@ class UnifiedMarketDataDB:
         else:
             raise ValueError(f"unknown dedup mode: {dedup}")
         return int(self._read_cursor().execute(sql).fetchone()[0])
+
+    def approx_row_count(self, dataset: Dataset | str) -> int:
+        """DuckDB's COUNT(*) is columnar and cheap, so no approximation is
+        needed here -- this just gives the Postgres backend's monitoring-
+        only fast path (see postgres_backend.py) the same method name."""
+        return self.row_count(dataset, dedup=None)
 
     def coverage(self, dataset: Dataset | str | None = None,
                  symbol: str | None = None) -> pd.DataFrame:

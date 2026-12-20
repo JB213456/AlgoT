@@ -81,7 +81,7 @@ key = os.environ["MARKET_DATA_DB_API_KEYS"].split(",")[0]
 for table in ("trades", "quotes", "bars"):
     try:
         req = urllib.request.Request(
-            f"http://127.0.0.1:8001/v1/datasets/{table}/row-count?dedup=none",
+            f"http://127.0.0.1:8001/v1/datasets/{table}/row-count?approx=true",
             headers={"X-API-Key": key})
         with urllib.request.urlopen(req, timeout=30) as response:
             count = json.load(response)["row_count"]

@@ -28,6 +28,13 @@ spec:
             - {name: MARKET_DATA_URL, value: "http://market-data-db-unified.algot-data.svc:8001"}
             - {name: FEATURE_URL, value: "http://algot-feature-engineering.algot-core.svc:8080"}
             - {name: RISK_URL, value: "http://algot-risk-management.algot-core.svc:8080"}
+            # Lets instruments cover a symbol Signal Aggregator has an
+            # opportunity for but the broker doesn't yet hold a position
+            # in -- without this, Risk Management can never approve a
+            # brand-new position (see config.py's comment). Added
+            # 2026-12-15, same day the gap was found live.
+            - {name: AGGREGATOR_URL, value: "http://algot-signal-aggregator.algot-core.svc:8080"}
+            - {name: AGGREGATOR_API_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: aggregator-api-key}}}
             - {name: RECONCILER_POLL_SECONDS, value: "60"}
             - {name: ALPACA_TRADING_KEY, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: alpaca-key}}}
             - {name: ALPACA_TRADING_SECRET, valueFrom: {secretKeyRef: {name: algot-reconciler-keys, key: alpaca-secret}}}

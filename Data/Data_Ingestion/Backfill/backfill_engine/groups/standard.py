@@ -42,6 +42,12 @@ from ..registry import STANDARD, symbols_for_group
 TODAY = datetime.now().strftime("%Y-%m-%d")
 FIVE_YEARS_AGO = (datetime.now() - timedelta(days=5 * 365)).strftime("%Y-%m-%d")
 TWO_YEARS_AGO = (datetime.now() - timedelta(days=2 * 365)).strftime("%Y-%m-%d")
+# Tick data (trades/quotes) is orders of magnitude heavier per symbol-day
+# than bars -- a multi-year pull for the whole universe would be a huge,
+# long-running, rate-limit-heavy job. 30 days keeps a first run small enough
+# to reason about; widen via --phase-specific reruns once real volume/
+# duration is observed, not by raising this default.
+THIRTY_DAYS_AGO = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
 
 # Each Provider enforces its own rate limit/concurrency internally, but
 # market_data_db writes/reads are not rate-limited at all -- at 20, enough
@@ -108,7 +114,14 @@ PHASE_NAMES = {
     3: "corporate-actions",
     4: "hourly-bars",
     5: "intraday-bars",
+    6: "trades",
+    7: "quotes",
 }
+# Not run by "all phases" (phases=None) -- unlike 1-5, these are tick-level
+# pulls (one row per trade/quote, not per bar) against a brand-new, unproven
+# provider path (AlpacaProvider.fetch_trades/fetch_quotes). Must be
+# requested explicitly, e.g. --phase 6,7 or --phase trades,quotes.
+OPT_IN_PHASES = {6, 7}
 
 
 async def run(phases: set[int] | None = None, start: str | None = None, end: str | None = None) -> dict:
@@ -125,6 +138,19 @@ async def run(phases: set[int] | None = None, start: str | None = None, end: str
     kubernetes/ingestion/daily-bars-cronjob.yaml) alongside live ingestion,
     which can only produce 1Day bars from a websocket daily_bar event that
     this account's symbol-count limit currently blocks entirely.
+
+    Also override phases 6/7's (Trades/Quotes) 30-day default window when
+    given -- found live 2026-12-18: these flags silently did nothing for
+    phases 6/7 (always ran the hardcoded 30-day window regardless), so a
+    `--phase 7 --start ... --end ...` recovery run looked scoped but
+    wasn't. That's dangerous specifically for these two: `write()` never
+    deduplicates on insert (every observation is retained by design, see
+    CLAUDE.md), so re-running the default 30-day window over a range that
+    already has data just appends a second copy of it -- this is exactly
+    what bloated `observations_quotes` from ~68M to ~251M rows and nearly
+    exhausted the shared PVC that day. When start/end aren't given, phases
+    6/7 still fall back to the 30-day default, but now print a warning
+    naming that risk so it's never silent again.
     """
     client = build_market_db_client()
     if client is None:
@@ -156,6 +182,7 @@ async def run(phases: set[int] | None = None, start: str | None = None, end: str
         # it doesn't support).
         fundamentals_providers = ALL_PROVIDERS + (["sec_edgar"] if settings.sec_edgar_enabled else [])
         run_all = phases is None
+        requested = set() if run_all else phases
 
         if run_all or 1 in phases:
             failures += await run_phase(engine, "PHASE 1: Daily OHLCV Bars", symbols, "bars", resolutions=["1day"],
@@ -175,6 +202,28 @@ async def run(phases: set[int] | None = None, start: str | None = None, end: str
                 engine, f"PHASE 5: Intraday Bars (15/5/1-min), 2yr ({TWO_YEARS_AGO} -> {TODAY})",
                 symbols, "bars", resolutions=["15min", "5min", "1min"],
                 start=TWO_YEARS_AGO, end=TODAY, preferred_providers=preferred_providers)
+        if 6 in requested:
+            trades_start, trades_end = start or THIRTY_DAYS_AGO, end or TODAY
+            if start is None and end is None:
+                print("WARNING: phase 6 (trades) has no explicit --start/--end, so it "
+                      f"defaults to the last 30 days ({trades_start} -> {trades_end}). "
+                      "write() never deduplicates on insert, so if any of that range "
+                      "already has trades data, this will duplicate it. Pass "
+                      "--start/--end scoped to just the gap being recovered instead.")
+            failures += await run_phase(
+                engine, f"PHASE 6: Trades (equity/ETF) ({trades_start} -> {trades_end})",
+                equity_etf_symbols, "trades", start=trades_start, end=trades_end)
+        if 7 in requested:
+            quotes_start, quotes_end = start or THIRTY_DAYS_AGO, end or TODAY
+            if start is None and end is None:
+                print("WARNING: phase 7 (quotes) has no explicit --start/--end, so it "
+                      f"defaults to the last 30 days ({quotes_start} -> {quotes_end}). "
+                      "write() never deduplicates on insert, so if any of that range "
+                      "already has quotes data, this will duplicate it. Pass "
+                      "--start/--end scoped to just the gap being recovered instead.")
+            failures += await run_phase(
+                engine, f"PHASE 7: Quotes (equity/ETF) ({quotes_start} -> {quotes_end})",
+                equity_etf_symbols, "quotes", start=quotes_start, end=quotes_end)
     finally:
         await engine.close()
 
@@ -207,12 +256,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="market-backfill-standard", description=__doc__)
     parser.add_argument(
         "--phase", default=None,
-        help="Comma list of phase numbers or names to run (default: all 5). "
+        help="Comma list of phase numbers or names to run (default: phases 1-5; "
+             "6=trades and 7=quotes are tick-level and must be requested explicitly). "
              f"Names: {', '.join(f'{n}={name}' for n, name in PHASE_NAMES.items())}. "
              "E.g. --phase 4,5 or --phase hourly-bars,intraday-bars to resume after an "
              "earlier phase already completed, instead of redoing it.")
-    parser.add_argument("--start", default=None, help="Override phase 1's (Daily OHLCV Bars) start date YYYY-MM-DD")
-    parser.add_argument("--end", default=None, help="Override phase 1's (Daily OHLCV Bars) end date YYYY-MM-DD")
+    parser.add_argument("--start", default=None,
+                         help="Override phase 1's (Daily Bars) and phases 6/7's (Trades/Quotes) "
+                              "start date YYYY-MM-DD")
+    parser.add_argument("--end", default=None,
+                         help="Override phase 1's (Daily Bars) and phases 6/7's (Trades/Quotes) "
+                              "end date YYYY-MM-DD")
     args = parser.parse_args(argv)
     phases = _parse_phases(args.phase)
 

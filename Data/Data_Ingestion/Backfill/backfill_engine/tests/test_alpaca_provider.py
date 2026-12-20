@@ -82,6 +82,100 @@ async def test_crypto_symbol_uses_crypto_endpoint():
 
 
 @pytest.mark.asyncio
+async def test_fetch_trades_single_page():
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000)
+    try:
+        with respx.mock(base_url="https://data.alpaca.markets") as mock:
+            mock.get("/v2/stocks/trades").mock(return_value=Response(200, json={
+                "trades": {"AAPL": [
+                    {"t": "2024-01-02T00:00:00.123Z", "p": 150.5, "s": 100, "x": "V", "i": 42, "c": ["@"]},
+                ]},
+                "next_page_token": None,
+            }))
+            pages = []
+            async for page in provider.fetch_trades("AAPL", "2024-01-01", "2024-01-03"):
+                pages.append(page)
+            assert len(pages) == 1
+            trade = pages[0][0]
+            assert trade.price == 150.5
+            assert trade.size == 100
+            assert trade.trade_id == "42"
+            assert trade.exchange == "V"
+            assert trade.conditions == "@"
+            assert trade.provider == "alpaca"
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_trades_paginates():
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000)
+    try:
+        with respx.mock(base_url="https://data.alpaca.markets") as mock:
+            route = mock.get("/v2/stocks/trades")
+            route.side_effect = [
+                Response(200, json={"trades": {"AAPL": [{"t": "2024-01-01T00:00:00Z", "p": 1, "s": 1}]},
+                                     "next_page_token": "abc"}),
+                Response(200, json={"trades": {"AAPL": [{"t": "2024-01-02T00:00:00Z", "p": 1, "s": 1}]},
+                                     "next_page_token": None}),
+            ]
+            pages = []
+            async for page in provider.fetch_trades("AAPL", "2024-01-01", "2024-01-03"):
+                pages.append(page)
+            assert len(pages) == 2
+            assert route.call_count == 2
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_trades_rejects_crypto():
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000)
+    try:
+        with pytest.raises(DatasetUnavailable):
+            async for _ in provider.fetch_trades("BTC/USD", "2024-01-01", "2024-01-03"):
+                pass
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_quotes_single_page():
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000)
+    try:
+        with respx.mock(base_url="https://data.alpaca.markets") as mock:
+            mock.get("/v2/stocks/quotes").mock(return_value=Response(200, json={
+                "quotes": {"AAPL": [
+                    {"t": "2024-01-02T00:00:00.456Z", "bp": 150.0, "bs": 2, "ap": 150.1, "as": 3,
+                     "bx": "P", "ax": "V"},
+                ]},
+                "next_page_token": None,
+            }))
+            pages = []
+            async for page in provider.fetch_quotes("AAPL", "2024-01-01", "2024-01-03"):
+                pages.append(page)
+            assert len(pages) == 1
+            quote = pages[0][0]
+            assert quote.bid_price == 150.0
+            assert quote.ask_price == 150.1
+            assert quote.bid_exchange == "P"
+            assert quote.ask_exchange == "V"
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_fetch_quotes_rejects_crypto():
+    provider = AlpacaProvider("key", "secret", rate_limit_per_minute=1000)
+    try:
+        with pytest.raises(DatasetUnavailable):
+            async for _ in provider.fetch_quotes("BTC/USD", "2024-01-01", "2024-01-03"):
+                pass
+    finally:
+        await provider.close()
+
+
+@pytest.mark.asyncio
 async def test_hard_backstop_timeout_fires_when_a_request_hangs(monkeypatch):
     """A request that never completes must not block forever.
 

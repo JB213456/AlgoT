@@ -14,6 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 #   libssl3t64/openssl-*     CVE-2026-107494  OpenSSL QUIC unbounded frame queueing DoS
 #                            CVE-2026-124709  OpenSSL QUIC stream handling memory leak DoS
 #   libc-bin/libc6           CVE-2026-136270  glibc privilege escalation via OUTPUT_CHARSET
+#   passwd                   CVE-2026-150246  shadow-utils LPE via AccountsService symlink race
 #
 # Applied in `base` so the builder and runtime stages share one patched layer.
 #
@@ -34,6 +35,7 @@ RUN find /etc/apt \( -name '*.list' -o -name '*.sources' \) -exec sed -i \
         openssl-provider-legacy=3.5.10-1~deb13u1 \
         libc-bin=2.41-12+deb13u6 \
         libc6=2.41-12+deb13u6 \
+        passwd=1:4.17.5-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ---- builder: build a wheel + resolve deps in an isolated layer -----------------

@@ -43,6 +43,8 @@ def create_app(settings=None):
             raise RuntimeError('AGGREGATOR_API_KEY required')
         if settings.market_data_url and not settings.market_data_api_key:
             raise RuntimeError('MARKET_DATA_DB_API_KEY required when market reader is configured')
+        if settings.portfolio_manager_url and not settings.portfolio_manager_api_key:
+            raise RuntimeError('PORTFOLIO_MANAGER_API_KEY required when portfolio manager trigger is configured')
         worker.start()
         yield
         worker.close()
@@ -68,6 +70,8 @@ def create_app(settings=None):
         except ValueError as exc:
             INGEST.labels('conflict').inc()
             raise HTTPException(409, str(exc)) from exc
+        if inserted:
+            store.mark_signal_arrived(now)
         INGEST.labels('created' if inserted else 'duplicate').inc()
         logger.info('signal %s %s', signal.signal_id, 'created' if inserted else 'duplicate')
         return {'signal_id': signal.signal_id, 'status': 'created' if inserted else 'duplicate'}

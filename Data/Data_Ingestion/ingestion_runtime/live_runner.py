@@ -42,12 +42,22 @@ def _build_sink() -> LiveHttpSink | None:
 
 async def _heartbeat_and_flush_loop(engine: MarketDataEngine, sink: LiveHttpSink | None, stop: asyncio.Event) -> None:
     while not stop.is_set():
+        # Heartbeat written BEFORE flush, not after: LiveHttpSink.flush()
+        # retries each dataset write up to 3x with a 30s httpx timeout per
+        # attempt (live_db_client.py), so one contended/slow write can take
+        # minutes -- writing the heartbeat only after flush completed made
+        # the liveness probe (60s max staleness) measure flush latency under
+        # DB contention instead of "is this loop still ticking," and the pod
+        # crash-looped on every slow flush. Confirmed 2026-12-15: restarts
+        # went from ~1/78min to ~1/7min the moment the websocket started
+        # delivering real volume (more/bigger flush batches, same slow-DB
+        # root cause, just hit far more often).
+        HEARTBEAT_PATH.write_text(str(time.time()))
         try:
             if sink is not None:
                 flushed = await sink.flush()
                 if flushed:
                     logger.debug("flushed to market-data-db: %s", flushed)
-            HEARTBEAT_PATH.write_text(str(time.time()))
         except Exception:  # noqa: BLE001 - never let the heartbeat/flush loop die the process
             logger.exception("heartbeat/flush tick failed")
         try:

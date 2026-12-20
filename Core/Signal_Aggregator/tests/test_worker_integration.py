@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import json
 import httpx
 from signal_aggregator.store import Store
-from signal_aggregator.worker import MarketReader, ingest_files, observe_pending
+from signal_aggregator.worker import MarketReader, ingest_files, maybe_trigger_rebalance, observe_pending
 
 
 def test_jsonl_restart_and_observed_outcome():
@@ -79,4 +79,58 @@ def test_split_affected_outcome_deferred():
                         {'timestamp': (emitted+timedelta(days=1)).replace(hour=0).isoformat(),
                          'close': 50, 'volume': 100000}]
         assert observe_pending(store, Reader(), now)['outcomes'] == 0
+        store.close()
+
+
+def test_maybe_trigger_rebalance_debounces_and_cools_down():
+    now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+
+        class Portfolio:
+            def __init__(self):
+                self.calls = []
+
+            def rebalance(self, when):
+                self.calls.append(when)
+                return {'status': 'proposed'}
+
+        portfolio = Portfolio()
+        # No signal has arrived yet -- nothing to trigger.
+        maybe_trigger_rebalance(store, portfolio, 300, now)
+        assert portfolio.calls == []
+
+        store.mark_signal_arrived(now)
+        maybe_trigger_rebalance(store, portfolio, 300, now)
+        assert portfolio.calls == [now]
+
+        # Same arrival, called again immediately: already handled, no-op.
+        maybe_trigger_rebalance(store, portfolio, 300, now + timedelta(seconds=1))
+        assert portfolio.calls == [now]
+
+        # A new signal arrives, but within the cooldown window: no-op.
+        later = now + timedelta(seconds=60)
+        store.mark_signal_arrived(later)
+        maybe_trigger_rebalance(store, portfolio, 300, later)
+        assert portfolio.calls == [now]
+
+        # Cooldown elapsed since the last trigger: fires again.
+        after_cooldown = now + timedelta(seconds=301)
+        maybe_trigger_rebalance(store, portfolio, 300, after_cooldown)
+        assert portfolio.calls == [now, after_cooldown]
+        store.close()
+
+
+def test_maybe_trigger_rebalance_does_not_mark_triggered_on_http_error():
+    now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+
+        class FailingPortfolio:
+            def rebalance(self, when):
+                raise httpx.ConnectTimeout('down')
+
+        store.mark_signal_arrived(now)
+        maybe_trigger_rebalance(store, FailingPortfolio(), 300, now)
+        assert store.rebalance_triggered_at() is None
         store.close()

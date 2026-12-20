@@ -90,6 +90,12 @@ def create_app(limits=None, db_path=None, keys=None, signing_key=None):
 
     @app.exception_handler(RequestValidationError)
     async def invalid_state_handler(request: Request, exc: RequestValidationError):
+        # Server-side only (never in the 422 response body below, which stays
+        # generic on purpose) -- added 2026-12-15 because this handler had no
+        # way to tell which Snapshot/Fill invariant actually failed each
+        # cycle, only that one did (INVALID_STATE_UPDATE), which isn't
+        # enough to fix the real bug behind Reconciler's recurring 422s.
+        log.warning("validation error on %s: %s", request.url.path, exc.errors())
         supplied = request.headers.get("X-API-Key", "")
         if supplied:
             reason = None

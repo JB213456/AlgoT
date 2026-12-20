@@ -1,0 +1,34 @@
+# A Tailscale subnet router, advertising a route to the Kubernetes API
+# server's private endpoint (10.0.0.3/32) so an operator's laptop can reach
+# it over the tailnet instead of needing its current public IP added to
+# api_allowed_cidrs (infrastructure/terraform/terraform.tfvars) every time
+# it changes networks.
+#
+# Pod Security is "privileged" here, unlike every other algot-* namespace:
+# acting as a subnet router needs NET_ADMIN/NET_RAW and a real TUN device,
+# which "restricted" (and even "baseline") forbid outright. This is the
+# only workload in the namespace, its resource quota below is small, and
+# NetworkPolicy still restricts it to just the three flows it needs (DNS,
+# HTTPS egress for Tailscale's coordination/DERP service, and 6443 to the
+# API subnet) rather than relying on the loose Pod Security level alone.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: algot-tailscale
+  labels:
+    app.kubernetes.io/part-of: algot
+    algot.io/tier: network-access
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: algot-tailscale-quota
+  namespace: algot-tailscale
+spec:
+  hard:
+    requests.cpu: "250m"
+    requests.memory: 128Mi
+    limits.cpu: "500m"
+    limits.memory: 256Mi

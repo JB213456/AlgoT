@@ -55,6 +55,59 @@ class FakeRisk:
         self.heartbeats.append(service)
 
 
+class FakeAggregator:
+    def opportunity_symbols(self):
+        return ["MSFT", "GOOGL"]
+
+
+def test_run_cycle_builds_instruments_for_opportunity_symbols_without_a_position():
+    # Without this, Risk Management can never approve a symbol's first
+    # buy -- instruments only ever covered symbols the broker already
+    # reports a position in (observed live, 2026-12-15).
+    alpaca, market, portfolio, risk = FakeAlpaca(), FakeMarket(), FakePortfolio(), FakeRisk()
+    state = State()
+    run_cycle(alpaca, market, portfolio, risk, state, aggregator=FakeAggregator())
+
+    symbols = {i["symbol"] for i in risk.states[0]["instruments"]}
+    assert symbols == {"AAPL", "MSFT", "GOOGL"}
+
+
+def test_run_cycle_drops_only_the_broken_opportunity_symbol_not_all_of_them():
+    # One opportunity symbol with no cached market data must not take
+    # down an otherwise-healthy cycle for symbols already held, nor drop
+    # every OTHER opportunity symbol's instrument data along with it
+    # (observed live, 2026-12-15: NOW's missing beta/volume features broke
+    # readiness entirely, even for AAPL's own existing position, and the
+    # first fix attempt dropped every opportunity symbol, not just NOW).
+    from reconciler.market import InsufficientData
+
+    class PartiallyBrokenMarket(FakeMarket):
+        def beta_and_volume(self, symbols, as_of):
+            if "MSFT" in symbols:
+                raise InsufficientData("missing point-in-time features: MSFT")
+            return super().beta_and_volume(symbols, as_of)
+
+    alpaca, portfolio, risk = FakeAlpaca(), FakePortfolio(), FakeRisk()
+    state = State()
+    run_cycle(alpaca, PartiallyBrokenMarket(), portfolio, risk, state, aggregator=FakeAggregator())
+
+    assert {i["symbol"] for i in risk.states[0]["instruments"]} == {"AAPL", "GOOGL"}
+
+
+def test_run_cycle_tolerates_aggregator_lookup_failure():
+    import httpx
+
+    class FailingAggregator:
+        def opportunity_symbols(self):
+            raise httpx.HTTPError("boom")
+
+    alpaca, market, portfolio, risk = FakeAlpaca(), FakeMarket(), FakePortfolio(), FakeRisk()
+    state = State()
+    run_cycle(alpaca, market, portfolio, risk, state, aggregator=FailingAggregator())
+
+    assert {i["symbol"] for i in risk.states[0]["instruments"]} == {"AAPL"}
+
+
 def test_run_cycle_reconciles_before_reading_version_and_posts_state_and_both_heartbeats():
     alpaca, market, portfolio, risk = FakeAlpaca(), FakeMarket(), FakePortfolio(), FakeRisk()
     state = State()

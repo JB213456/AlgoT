@@ -71,7 +71,7 @@ data:
     if [ -n "${MARKET_DATA_DB_API_KEY:-}" ]; then
       for ds in trades quotes bars; do
         BODY=$(curl -fsS --max-time 15 -H "X-API-Key: $MARKET_DATA_DB_API_KEY" \
-          "$DB_URL/v1/datasets/$ds/row-count?dedup=none" 2>/dev/null || echo "")
+          "$DB_URL/v1/datasets/$ds/row-count?approx=true" 2>/dev/null || echo "")
         if [ -n "$BODY" ]; then
           echo "dataset $ds: $BODY"
         else

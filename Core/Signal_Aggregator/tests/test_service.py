@@ -50,6 +50,67 @@ def test_api_restart_idempotency_and_conflict():
             app.state.store.close()
     asyncio.run(run())
 
+def test_signal_arrival_marked_only_for_new_signals():
+    import asyncio
+    import httpx
+    async def run():
+        with TemporaryDirectory() as directory:
+            settings = Settings(api_key='key', db_path=f'{directory}/state.db')
+            payload = signal(1).model_dump(mode='json')
+            h = {'X-API-Key': 'key'}
+            app = create_app(settings)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                assert app.state.store.signal_arrived_at() is None
+                assert (await client.post('/v1/signals', json=payload, headers=h)).json()['status'] == 'created'
+                arrived = app.state.store.signal_arrived_at()
+                assert arrived is not None
+                # A duplicate of the same signal must not bump the arrival marker.
+                assert (await client.post('/v1/signals', json=payload, headers=h)).json()['status'] == 'duplicate'
+                assert app.state.store.signal_arrived_at() == arrived
+            app.state.store.close()
+    asyncio.run(run())
+
+def test_bootstrap_mode_trades_on_self_reported_edge_with_no_history():
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+        settings = Settings(db_path=f'{directory}/state.db', min_samples=30, min_confidence=.5,
+                            trading_mode='paper', bootstrap_mode=True)
+        store.add(signal('bootstrapped'))
+        engine = Engine(store, settings)
+        result = engine.evaluate(NOW)
+        assert len(result['opportunities']) == 1
+        assert result['opportunities'][0]['bootstrap'] is True
+        assert result['opportunities'][0]['contributions'][0]['sample_count'] == 0
+        store.close()
+
+def test_bootstrap_mode_still_enforces_confidence_and_edge_floors():
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+        settings = Settings(db_path=f'{directory}/state.db', min_samples=30, min_confidence=.95,
+                            trading_mode='paper', bootstrap_mode=True)
+        store.add(signal('under-confident'))  # confidence=.9 < min_confidence=.95
+        engine = Engine(store, settings)
+        exclusions = engine.evaluate(NOW)['excluded']
+        assert any(e['signal_id'] == 'under-confident' and 'below_calibrated_confidence_threshold' in e['reasons']
+                   for e in exclusions)
+        store.close()
+
+def test_bootstrap_mode_off_by_default_keeps_strict_gate():
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+        settings = Settings(db_path=f'{directory}/state.db', min_samples=30, min_confidence=.5)
+        store.add(signal('no-history'))
+        engine = Engine(store, settings)
+        exclusions = engine.evaluate(NOW)['excluded']
+        assert any(e['signal_id'] == 'no-history' and 'insufficient_out_of_sample_history' in e['reasons']
+                   for e in exclusions)
+        store.close()
+
+def test_from_env_refuses_non_paper_trading_mode(monkeypatch):
+    monkeypatch.setenv('AGGREGATOR_TRADING_MODE', 'live')
+    with pytest.raises(ValueError):
+        Settings.from_env()
+
 def test_empirical_rank_and_conflicts():
     with TemporaryDirectory() as directory:
         store=Store(f'{directory}/state.db')

@@ -32,7 +32,12 @@ class MarketDataClient:
             raise ValueError("unsupported dataset")
         body = {"symbols": symbols, "start": start.isoformat() if start else None,
                 "end": end.isoformat(), "as_of": as_of.isoformat(), "dedup": "canonical",
-                "limit": self.max_rows + 1}
+                "limit": self.max_rows + 1,
+                # The raw provider payload is never read here (nothing
+                # below touches `.raw`); it's also the single biggest
+                # column on a heavy row (quotes/trades/bars), so dropping
+                # it server-side cuts the size of every big read.
+                "exclude_raw": True}
         if dataset == "bars":
             # engine.py only ever uses the "1Day" rows (filters them out
             # client-side after the fact) -- without this, a wide lookback

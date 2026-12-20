@@ -40,24 +40,45 @@ spec:
     # spurious admission failures without reserving anything.
     #
     # Budgeted against that invariant, worst case:
-    #   market-data-db                    1000m
+    #   market-data-db unified-db          1000m
+    #   market-data-db postgres-backend    2000m  (raised from 1500m,
+    #                                               2026-12-18: still CPU-
+    #                                               throttled (pg_stat
+    #                                               cpu.stat nr_throttled>0)
+    #                                               with only 7/12 pool
+    #                                               connections active
+    #                                               during a quotes
+    #                                               backfill, confirming the
+    #                                               container's own 1500m
+    #                                               limit -- not connection
+    #                                               count -- was still the
+    #                                               ceiling on write
+    #                                               throughput. Kept modest
+    #                                               (not raised to the
+    #                                               node's full ~1830m)
+    #                                               specifically to preserve
+    #                                               algot-core's reserved
+    #                                               CPU share for the live
+    #                                               paper-trading pipeline
+    #                                               on these same two nodes.
     #   data-ingestion (600 + 600)        1200m
     #   backfill Job (500 + 200 + 500)    1200m
     #   largest maintenance CronJob         500m
     #                                     -----
-    #                                     3900m
-    # The old 3500m ceiling could not admit that combination: a backfill Job
-    # alongside the steady workloads and any maintenance CronJob exceeds it.
-    # The failure mode is not a throttle but a hard refusal -- "exceeded
-    # quota: limits.cpu" at admission, retried to backoffLimit and then
-    # abandoned, so the work silently never happens. 4500m restores the stated
-    # invariant with margin.
+    #                                     5900m
+    # market-data-db was a single 1000m DuckDB container when the figure
+    # below was first set; it is now two containers (unified-db +
+    # postgres-backend) since the Postgres migration. 6000m keeps the same
+    # ~100m margin the old 4500m kept over its own (now-stale) 3900m-ish
+    # total, for the same reason: the failure mode of too tight a ceiling
+    # is not a throttle but a hard admission refusal -- "exceeded quota:
+    # limits.cpu" -- retried to backoffLimit and then silently abandoned.
     #
     # This does not erode the headroom reserved for algot-strategies /
     # algot-core / algot-monitoring: that is protected by requests.cpu above,
     # which stays at 1 of ~3.6 allocatable OCPUs. Limits only govern burst,
     # and the kubelet already runs these nodes with limits oversubscribed.
-    limits.cpu: "4500m"
+    limits.cpu: "6000m"
     limits.memory: 6Gi
     pods: "12"
     persistentvolumeclaims: "3"
@@ -85,7 +106,9 @@ spec:
         cpu: 50m
         memory: 128Mi
       max:
-        cpu: "1"
+        # Raised from 1500m (2026-12-18) so postgres-backend can go to
+        # 2000m -- see the ResourceQuota's limits.cpu comment above for why.
+        cpu: 2000m
         memory: 2Gi
       min:
         cpu: 10m

@@ -260,6 +260,12 @@ _SPECS: dict[Dataset, DatasetSpec] = {
         schema=_schema([
             pa.field("symbol", pa.string(), nullable=False),
             pa.field("asset_class", pa.string(), nullable=False),
+            # GICS-style sector classification, equities only (null for
+            # FX/commodity/index/yield symbols, which aren't single-sector).
+            # Feeds Portfolio Manager's /v1/assets/metadata sector-
+            # concentration limit via reference_sync -- see Portfolio_
+            # Manager/portfolio_manager/reference_sync.py.
+            pa.field("sector", pa.string(), nullable=True),
             pa.field("exchange", pa.string(), nullable=True),
             pa.field("name", pa.string(), nullable=True),
             pa.field("currency", pa.string(), nullable=True),
@@ -285,6 +291,34 @@ _SPECS: dict[Dataset, DatasetSpec] = {
         symbol_col="symbol",
     ),
 }
+
+
+def sql_type(field: pa.Field, dialect: str = "duckdb") -> str:
+    """The DDL column type for one dataset field, per storage backend.
+
+    Timestamps are stored as epoch-nanosecond BIGINT in both backends --
+    DuckDB TIMESTAMPTZ and Postgres TIMESTAMPTZ both round to microseconds,
+    which would silently truncate trade/quote precision, so the app layer
+    (unified.py's/postgres_backend.py's own `_ns` helpers) does the
+    nanosecond<->BIGINT conversion instead of using either engine's native
+    timestamp type.
+    """
+    kind = field.type
+    if pa.types.is_string(kind):
+        return "VARCHAR"
+    if pa.types.is_float64(kind):
+        return "DOUBLE PRECISION" if dialect == "postgres" else "DOUBLE"
+    if pa.types.is_int64(kind):
+        return "BIGINT"
+    if pa.types.is_int32(kind):
+        return "INTEGER"
+    if pa.types.is_boolean(kind):
+        return "BOOLEAN"
+    if pa.types.is_date32(kind):
+        return "DATE"
+    if pa.types.is_timestamp(kind):
+        return "BIGINT"
+    raise TypeError(f"unsupported field type: {field}")
 
 
 def get_spec(dataset: Dataset | str) -> DatasetSpec:

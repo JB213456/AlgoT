@@ -1,0 +1,56 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: algot-portfolio-reference-sync, namespace: algot-core}
+spec:
+  schedule: "30 13 * * 1-5"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels: {app: algot-portfolio-reference-sync}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          imagePullSecrets: [{name: ocir-pull}]
+          securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: sync
+              image: __PORTFOLIO_IMAGE__
+              command: [python, -m, portfolio_manager.reference_sync]
+              env:
+                - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
+                - {name: MARKET_DATA_DB_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: database-api-key}}}
+                - {name: PORTFOLIO_MANAGER_URL, value: "http://algot-portfolio-manager.algot-core.svc.cluster.local:8080"}
+                - {name: PORTFOLIO_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: portfolio-api-key}}}
+              resources:
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {cpu: 200m, memory: 128Mi}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+# Dedicated label/policy for this CronJob's pods, following the same
+# per-workload pattern as portfolio-scheduler-egress -- see CLAUDE.md's
+# NetworkPolicy gotcha note (Strategies' dual-label issue): reusing
+# algot-portfolio-manager's own label here isn't an option (Jobs need
+# their own distinct selector-safe label), so both legs (database read,
+# portfolio-manager write) need explicit rules naming this label, or the
+# sync silently times out instead of erroring.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: portfolio-reference-sync-egress, namespace: algot-core}
+spec:
+  podSelector: {matchLabels: {app: algot-portfolio-reference-sync}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
+          podSelector: {matchLabels: {app: algot-portfolio-manager}}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-data}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: market-data-db-unified}}
+      ports: [{protocol: TCP, port: 8001}]

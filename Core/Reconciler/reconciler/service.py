@@ -44,7 +44,24 @@ def build_account_snapshot(account, positions, report_id, as_of):
 
 
 def build_risk_snapshot(account, positions, open_orders, instruments, state, report_id, as_of, portfolio_account_version):
-    equity = float(account["equity"])
+    cash = float(account["cash"])
+    instrument_price = {i["symbol"]: i["price"] for i in instruments}
+    # Deliberately NOT Alpaca's own account["equity"]: Risk Management's
+    # Snapshot.consistent() independently recomputes equity as
+    # cash + sum(quantity * instrument price) from this same payload and
+    # rejects the whole state update (422) if it disagrees by more than
+    # ~1bp. Alpaca's equity field is marked from Alpaca's own feed at
+    # Alpaca's own instant, not from the `instruments` prices this
+    # Reconciler cycle already fetched, so the two almost never agreed
+    # that closely -- confirmed 2026-12-15: every single cycle failed with
+    # "equity history disagrees with positions and cash" until this used
+    # the same cash/positions/instrument-price inputs the check itself
+    # uses, which makes them agree exactly (modulo float rounding) by
+    # construction instead of by coincidence.
+    equity = cash + sum(
+        float(p["qty"]) * (1 if p["side"] == "long" else -1) * instrument_price[p["symbol"]]
+        for p in positions
+    )
     equity_history = state.observe_equity(equity, as_of)
     strategy_market_value = {}
     for p in positions:

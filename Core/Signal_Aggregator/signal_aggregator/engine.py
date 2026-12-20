@@ -44,8 +44,17 @@ class Engine:
             if regime:
                 rows = [r for r in rows if __import__('json').loads(r['payload']).get('market_regime') == regime]
 
+            # Bootstrap (paper trading only, see config.py's bootstrap_mode):
+            # a strategy with no track record yet trades on its own
+            # self-reported edge/confidence instead of being excluded
+            # outright, so real outcomes can accumulate for it. The instant
+            # it has min_samples matured outcomes it falls through to the
+            # fully statistically-calibrated path below like any other
+            # strategy, whether or not bootstrap_mode is still on.
+            bootstrapping = self.settings.bootstrap_mode and self.settings.trading_mode == 'paper' \
+                and len(rows) < self.settings.min_samples
             # Only fully elapsed, independently observed outcomes are eligible.
-            if len(rows) < self.settings.min_samples:
+            if not bootstrapping and len(rows) < self.settings.min_samples:
                 reasons.append('insufficient_out_of_sample_history')
             if not self.store.available(s.strategy):
                 reasons.append('strategy_unavailable')
@@ -53,34 +62,49 @@ class Engine:
                 reasons.append('non_entry_action')
             if s.estimated_cost is None or s.risk is None or s.risk <= 0:
                 reasons.append('missing_cost_or_risk')
+            if bootstrapping and s.expected_return is None:
+                reasons.append('missing_cost_or_risk')
             if liquidity is None or liquidity < self.settings.min_liquidity_usd:
                 reasons.append('unknown_or_low_liquidity')
             if reasons:
                 excluded.append({'signal_id': s.signal_id, 'reasons': reasons})
                 continue
-            directional = [(1 if r['action'] == 'buy' else -1) * r['realized_return'] for r in rows if r['action'] in ('buy', 'sell')]
-            if len(directional) < self.settings.min_samples:
-                excluded.append({'signal_id': s.signal_id, 'reasons': ['insufficient_directional_history']})
-                continue
-            # Empirical mean, standard error and Wilson hit-rate bound; an
-            # uncalibrated strategy confidence never becomes a probability.
-            avg = mean(directional)
-            sd = stdev(directional)
-            se = sd / sqrt(len(directional))
-            lower_edge = avg - 1.96 * se - s.estimated_cost
-            hit_bound = _wilson(sum(v > 0 for v in directional), len(directional))
-            # Calibration bins use historical emitted confidence and outcomes.
-            bucket = [r for r in rows if abs(__import__('json').loads(r['payload'])['confidence'] - s.confidence) <= .1]
-            if len(bucket) < self.settings.min_samples:
-                excluded.append({'signal_id': s.signal_id, 'reasons': ['uncalibrated_confidence_bin']})
-                continue
-            calibrated = _wilson(sum((1 if r['action']=='buy' else -1)*r['realized_return'] > 0 for r in bucket), len(bucket))
-            if calibrated < self.settings.min_confidence or hit_bound < self.settings.min_confidence:
-                excluded.append({'signal_id': s.signal_id, 'reasons': ['below_calibrated_confidence_threshold']})
-                continue
-            if lower_edge <= 0:
-                excluded.append({'signal_id': s.signal_id, 'reasons': ['nonpositive_conservative_net_edge']})
-                continue
+            if bootstrapping:
+                avg = s.expected_return
+                lower_edge = avg - s.estimated_cost
+                hit_bound = calibrated = s.confidence
+                sample_count = len(rows)
+                if calibrated < self.settings.min_confidence:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['below_calibrated_confidence_threshold']})
+                    continue
+                if lower_edge <= 0:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['nonpositive_conservative_net_edge']})
+                    continue
+            else:
+                directional = [(1 if r['action'] == 'buy' else -1) * r['realized_return'] for r in rows if r['action'] in ('buy', 'sell')]
+                if len(directional) < self.settings.min_samples:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['insufficient_directional_history']})
+                    continue
+                # Empirical mean, standard error and Wilson hit-rate bound; an
+                # uncalibrated strategy confidence never becomes a probability.
+                avg = mean(directional)
+                sd = stdev(directional)
+                se = sd / sqrt(len(directional))
+                lower_edge = avg - 1.96 * se - s.estimated_cost
+                hit_bound = _wilson(sum(v > 0 for v in directional), len(directional))
+                # Calibration bins use historical emitted confidence and outcomes.
+                bucket = [r for r in rows if abs(__import__('json').loads(r['payload'])['confidence'] - s.confidence) <= .1]
+                if len(bucket) < self.settings.min_samples:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['uncalibrated_confidence_bin']})
+                    continue
+                calibrated = _wilson(sum((1 if r['action']=='buy' else -1)*r['realized_return'] > 0 for r in bucket), len(bucket))
+                if calibrated < self.settings.min_confidence or hit_bound < self.settings.min_confidence:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['below_calibrated_confidence_threshold']})
+                    continue
+                if lower_edge <= 0:
+                    excluded.append({'signal_id': s.signal_id, 'reasons': ['nonpositive_conservative_net_edge']})
+                    continue
+                sample_count = len(directional)
             horizon_vol = s.risk * sqrt(s.horizon_days / 252)
             if horizon_vol <= 0:
                 excluded.append({'signal_id': s.signal_id, 'reasons': ['invalid_horizon_volatility']})
@@ -98,7 +122,8 @@ class Engine:
                 'liquidity_usd': liquidity, 'freshness': freshness,
                 'expires_at': s.expires_at.isoformat(), 'market_regime': regime,
                 'expected_return_claim': s.expected_return,
-                'provenance': s.provenance, 'sample_count': len(directional)})
+                'provenance': s.provenance, 'sample_count': sample_count,
+                'bootstrap': bootstrapping})
         # Correlation uses matched historical symbol/date outcomes. Missing
         # overlap is treated conservatively as correlation unknown.
         vectors = defaultdict(dict)
@@ -135,6 +160,7 @@ class Engine:
             leader = selected[0]
             opportunities.append({'symbol': symbol, 'direction': leader['direction'],
                 'score': leader['score'], 'combined_confidence_lower_bound': leader['calibrated_confidence_lower_bound'],
+                'bootstrap': leader['bootstrap'],
                 'expires_at': min(c['expires_at'] for c in selected), 'contributions': selected,
                 'conflicts': conflicts, 'explanation': 'Ranked by conservative observed net edge, horizon volatility, calibrated hit-rate bound and freshness; no capital decision.'})
         opportunities.sort(key=lambda x: (-x['score'], x['symbol']))

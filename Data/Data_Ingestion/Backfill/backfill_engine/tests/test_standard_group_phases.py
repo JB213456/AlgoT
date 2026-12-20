@@ -96,3 +96,43 @@ async def test_run_with_explicit_phases_skips_the_rest(no_real_backend):
     await run(phases={4, 5})
     assert len(ran_phases) == 2
     assert all("PHASE 4" in t or "PHASE 5" in t for t in ran_phases)
+
+
+@pytest.mark.asyncio
+async def test_run_with_no_phases_argument_does_not_run_trades_or_quotes(no_real_backend):
+    ran_phases, _ = no_real_backend
+    await run()
+    assert not any("PHASE 6" in t or "PHASE 7" in t for t in ran_phases)
+
+
+@pytest.mark.asyncio
+async def test_trades_and_quotes_phases_run_only_when_explicitly_requested(no_real_backend):
+    ran_phases, phase_kwargs = no_real_backend
+    await run(phases={6, 7})
+    assert len(ran_phases) == 2
+    assert any("PHASE 6: Trades" in t for t in ran_phases)
+    assert any("PHASE 7: Quotes" in t for t in ran_phases)
+    for kwargs in phase_kwargs:
+        assert kwargs["start"] == standard.THIRTY_DAYS_AGO
+        assert kwargs["end"] == standard.TODAY
+
+
+@pytest.mark.asyncio
+async def test_trades_and_quotes_phases_honor_explicit_start_end(no_real_backend, capsys):
+    # Found live 2026-12-18: --start/--end silently did nothing for phases
+    # 6/7 (always used the 30-day default), which looked scoped but wasn't
+    # -- this is the regression test for that fix.
+    _, phase_kwargs = no_real_backend
+    await run(phases={6, 7}, start="2026-11-10", end="2026-12-18")
+    for kwargs in phase_kwargs:
+        assert kwargs["start"] == "2026-11-10"
+        assert kwargs["end"] == "2026-12-18"
+    assert "WARNING" not in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_trades_and_quotes_phases_warn_when_start_end_omitted(no_real_backend, capsys):
+    await run(phases={6, 7})
+    out = capsys.readouterr().out
+    assert out.count("WARNING") == 2
+    assert "duplicate" in out

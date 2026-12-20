@@ -16,7 +16,13 @@ from .config import Settings
 
 
 class InsufficientData(ValueError):
-    pass
+    def __init__(self, message: str, symbols: set[str] | None = None):
+        super().__init__(message)
+        # When set, names the specific symbols that caused this (e.g. an
+        # unadjusted split in the return window) so a caller can exclude
+        # just those from the opportunity set and retry, instead of
+        # aborting the whole rebalance over one bad symbol.
+        self.symbols = symbols
 
 
 def oas_covariance(returns: np.ndarray) -> tuple[np.ndarray, float]:
@@ -226,10 +232,23 @@ def optimise(
             strategy.append(prior_strategy)
             strategy_mix.append({prior_strategy: 1.0})
             continue
+        # A bootstrap contribution (Signal Aggregator's own paper-only,
+        # fail-closed bootstrap_mode -- see signal_aggregator/engine.py)
+        # already passed its own cost-adjusted-edge and confidence floors
+        # on self-reported values, not yet statistically-calibrated ones,
+        # so the usual sample_count/empirical-mean checks below don't apply
+        # to it. Still independently fail-closed here: this relaxation
+        # only ever takes effect when this service's OWN trading_mode is
+        # "paper" too (enforced in config.py), not merely because the
+        # upstream payload claims bootstrap=True.
+        trusted = settings.trading_mode == "paper"
         if any(
-            c.conservative_net_edge <= 0
-            or c.empirical_mean_return <= 0
-            or c.sample_count < 30
+            not (trusted and c.bootstrap)
+            and (
+                c.conservative_net_edge <= 0
+                or c.empirical_mean_return <= 0
+                or c.sample_count < 30
+            )
             for c in opp.contributions
         ):
             raise InsufficientData(f"unvalidated expected return: {symbol}")

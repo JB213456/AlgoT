@@ -53,6 +53,8 @@ async def test_run_seeds_standard_symbols_with_alpaca_preference_and_lse_groups_
     assert by_symbol["VIX"]["preferred_provider"] is None
     assert by_symbol["US10Y"]["backfill_group"] == LSE_YIELD
     assert by_symbol["US10Y"]["asset_class"] == "yield"
+    assert by_symbol["AAPL"]["sector"] == "Technology"
+    assert by_symbol["VIX"]["sector"] is None
 
 
 @pytest.mark.asyncio

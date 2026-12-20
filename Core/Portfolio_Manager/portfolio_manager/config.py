@@ -42,6 +42,13 @@ class Settings:
     allow_hedging: bool = False
     rebalance_interval_hours: int = 24
     rebalance_threshold: float = 0.005
+    # Fail-closed, mirrors Execution_Engine's own config.py and Signal
+    # Aggregator's bootstrap_mode gate: only "paper" is accepted. Lets
+    # optimise() trust an opportunity's bootstrap=True contributions (edge
+    # from a strategy's own self-reported claim, not yet statistically
+    # calibrated) without this service's own trading_mode independently
+    # confirming paper-only first.
+    trading_mode: str = "paper"
 
     @classmethod
     def from_env(cls):
@@ -80,6 +87,10 @@ class Settings:
                 else float(raw)
                 if isinstance(default, float)
                 else raw
+            )
+        if values.get("trading_mode", cls.trading_mode) != "paper":
+            raise ValueError(
+                "live trading is unavailable: PORTFOLIO_TRADING_MODE must be 'paper'"
             )
         return cls(**values)
 

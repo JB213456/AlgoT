@@ -173,12 +173,13 @@ else
 fi
 
 python3 - "$WORK/repos.json" "$WORK/images.json" "$WORK/protected.txt" \
-         "$WORK/delete.txt" "$STORAGE_BUDGET_GB" <<'PY'
+         "$WORK/delete.txt" "$STORAGE_BUDGET_GB" "$APPLY" <<'PY'
 import json, pathlib, sys
 from collections import defaultdict
 
-repos_path, images_path, protected_path, delete_path, budget = sys.argv[1:6]
+repos_path, images_path, protected_path, delete_path, budget, apply = sys.argv[1:7]
 budget = float(budget)
+apply = apply == "1"
 
 repos = json.loads(pathlib.Path(repos_path).read_text())["data"]["items"]
 images = json.loads(pathlib.Path(images_path).read_text())["data"]["items"]
@@ -275,9 +276,14 @@ if public:
     sys.exit(f"ERROR: these repositories are public, but AlgoT images must be "
              f"private: {', '.join(public)}")
 if total > budget:
-    sys.exit(f"ERROR: total image storage {total:.3f} GB exceeds the "
-             f"{budget:.1f} GB budget. Reclaim space before pushing more.")
-print(f"Storage {total:.3f} GB is within the {budget:.1f} GB budget.")
+    if apply and delete:
+        print(f"Storage {total:.3f} GB exceeds the {budget:.1f} GB budget -- "
+              f"reclaiming {len(delete)} manifest(s) below before re-checking.")
+    else:
+        sys.exit(f"ERROR: total image storage {total:.3f} GB exceeds the "
+                 f"{budget:.1f} GB budget. Reclaim space before pushing more.")
+else:
+    print(f"Storage {total:.3f} GB is within the {budget:.1f} GB budget.")
 PY
 
 COUNT="$(wc -l < "$WORK/delete.txt" | tr -d ' ')"

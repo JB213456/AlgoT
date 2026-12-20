@@ -46,6 +46,10 @@ class Sources:
             "as_of": as_of.isoformat(),
             "dedup": "canonical",
             "limit": 250001,
+            # Never read below (only timestamp/close/symbol/timeframe
+            # are used) and the biggest column on a heavy row -- dropping
+            # it server-side cuts the size of this 600-day, 250k-row read.
+            "exclude_raw": True,
         }
         bars = self._post(
             self.settings.market_data_url,
@@ -117,9 +121,11 @@ class Sources:
                 if not math.isfinite(amount) or amount < 0:
                     raise InsufficientData(f"invalid dividend: {symbol}")
                 dividends[symbol][day] = dividends[symbol].get(day, 0.0) + amount
-        if split_affected.intersection(symbols):
+        affected = split_affected.intersection(symbols)
+        if affected:
             raise InsufficientData(
-                f"unadjusted split in return window: {sorted(split_affected.intersection(symbols))}"
+                f"unadjusted split in return window: {sorted(affected)}",
+                symbols=affected,
             )
         prices = {s: by_symbol[s][common[-1]] for s in symbols}
         values = np.array(

@@ -125,6 +125,24 @@ class OpportunityContribution(StrictModel):
     liquidity_usd: float = Field(gt=0)
     sample_count: int = Field(ge=0)
     provenance: dict = Field(default_factory=dict)
+    # True when this contribution's edge/confidence came from the strategy's
+    # own self-reported claim (Signal Aggregator's bootstrap_mode, paper
+    # trading only) rather than from statistically-calibrated outcome
+    # history -- see signal_aggregator/engine.py.
+    bootstrap: bool = False
+    # Signal Aggregator's /v1/opportunities repeats these at the per-
+    # contribution level too (engine.py's candidates entries, same source
+    # as the fields the 2026-12-11 fix already accepted at the batch level
+    # above) -- unused here, but StrictModel's extra="forbid" rejects the
+    # whole response over them the instant any real opportunity exists,
+    # which never happened before bootstrap_mode (observed live 2026-12-15).
+    symbol: str | None = None
+    direction: Literal["buy", "sell"] | None = None
+    score: float | None = None
+    freshness: float | None = None
+    expires_at: datetime | None = None
+    market_regime: str | None = None
+    expected_return_claim: float | None = None
 
     @field_validator(
         "empirical_mean_return",
@@ -147,6 +165,9 @@ class Opportunity(StrictModel):
     expires_at: datetime
     contributions: list[OpportunityContribution] = Field(min_length=1)
     conflicts: list[dict] = Field(default_factory=list)
+    bootstrap: bool = False
+    # Same as OpportunityContribution's extra diagnostic fields above.
+    explanation: str | None = None
 
     @field_validator("expires_at")
     @classmethod

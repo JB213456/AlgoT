@@ -33,6 +33,7 @@ digest_for() {
 }
 
 DATABASE_IMAGE="$(digest_for database)"
+DATABASE_POSTGRES_IMAGE="$(digest_for database-postgres)"
 INGESTION_IMAGE="$(digest_for ingestion)"
 TOOLBOX_IMAGE="$(digest_for toolbox)"
 DATABASE_VOLUME_OCID="$("$TERRAFORM" -chdir="$TF_DIR" output -raw database_volume_id)"
@@ -40,7 +41,7 @@ OCI_NAMESPACE="$("$TERRAFORM" -chdir="$TF_DIR" output -raw objectstorage_namespa
 
 # Refuse mutable tags: a :latest reference makes rollbacks meaningless and
 # breaks the "immutable image digest references" requirement.
-for ref in "$DATABASE_IMAGE" "$INGESTION_IMAGE" "$TOOLBOX_IMAGE"; do
+for ref in "$DATABASE_IMAGE" "$DATABASE_POSTGRES_IMAGE" "$INGESTION_IMAGE" "$TOOLBOX_IMAGE"; do
   [[ "$ref" == *"@sha256:"* ]] || { echo "FATAL: $ref is not a digest reference." >&2; exit 1; }
 done
 
@@ -101,7 +102,7 @@ MSG
     docker login "$REGISTRY" -u "${OCIR_NS}/${VERIFY_USER}" --password-stdin >/dev/null
   unset TOKEN
 
-  for ref in "$DATABASE_IMAGE" "$INGESTION_IMAGE" "$TOOLBOX_IMAGE"; do
+  for ref in "$DATABASE_IMAGE" "$DATABASE_POSTGRES_IMAGE" "$INGESTION_IMAGE" "$TOOLBOX_IMAGE"; do
     if DOCKER_CONFIG="$VERIFY_DOCKER_CONFIG" \
          cosign verify --key "$COSIGN_PUB" "$ref" >/dev/null 2>&1; then
       echo "    OK  ${ref##*/}"
@@ -115,6 +116,7 @@ fi
 
 echo "==> Deploying to $NS (component: $COMPONENT)"
 echo "    database : $DATABASE_IMAGE"
+echo "    postgres : $DATABASE_POSTGRES_IMAGE"
 echo "    ingestion: $INGESTION_IMAGE"
 echo "    toolbox  : $TOOLBOX_IMAGE"
 echo "    volume   : $DATABASE_VOLUME_OCID"
@@ -123,6 +125,7 @@ render() {
   local src="$1" dst
   dst="$RENDER_DIR/$(basename "$1")"
   sed -e "s|__DATABASE_IMAGE__|$DATABASE_IMAGE|g" \
+      -e "s|__DATABASE_POSTGRES_IMAGE__|$DATABASE_POSTGRES_IMAGE|g" \
       -e "s|__INGESTION_IMAGE__|$INGESTION_IMAGE|g" \
       -e "s|__TOOLBOX_IMAGE__|$TOOLBOX_IMAGE|g" \
       -e "s|__DATABASE_VOLUME_OCID__|$DATABASE_VOLUME_OCID|g" \

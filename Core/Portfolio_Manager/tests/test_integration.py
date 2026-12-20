@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import httpx
 from portfolio_manager.api import create_app
 from portfolio_manager.config import Settings
+from portfolio_manager.optimizer import InsufficientData
 from portfolio_manager.risk import RiskGateway
 from portfolio_manager.source import Sources
 from test_optimizer import fixture
@@ -131,6 +132,98 @@ def test_api_proposal_goes_to_risk_before_fill():
                 assert (
                     await api.get("/v1/allocations/history", headers=headers)
                 ).json()["allocations"]
+            app.state.store.close()
+            client.close()
+
+    asyncio.run(run())
+
+
+def test_rebalance_excludes_split_affected_symbol_and_retries():
+    # Regression: source.market() raising InsufficientData for one symbol's
+    # unadjusted split used to 422 the whole rebalance even when other
+    # symbols' opportunities were perfectly fine (observed live, 2026-12-15:
+    # NOW's split blocked AAPL/MSFT too). The handler should drop just the
+    # affected symbol's opportunities and retry once.
+    class SplitThenOkSources(FakeSources):
+        def __init__(self, batch, market):
+            super().__init__(batch, market)
+            self.calls = []
+
+        def market(self, symbols, as_of):
+            self.calls.append(sorted(symbols))
+            if len(self.calls) == 1:
+                raise InsufficientData(
+                    "unadjusted split in return window: ['MSFT']", symbols={"MSFT"}
+                )
+            return {
+                **self.snapshot,
+                "symbols": [s for s in self.snapshot["symbols"] if s != "MSFT"],
+                "prices": {
+                    k: v for k, v in self.snapshot["prices"].items() if k != "MSFT"
+                },
+                "beta": {
+                    k: v for k, v in self.snapshot["beta"].items() if k != "MSFT"
+                },
+                "vol": {k: v for k, v in self.snapshot["vol"].items() if k != "MSFT"},
+                "adv": {k: v for k, v in self.snapshot["adv"].items() if k != "MSFT"},
+                "returns": self.snapshot["returns"][:, :1],
+            }
+
+    async def run():
+        with TemporaryDirectory() as directory:
+            account, batch, market, metadata, request, settings = fixture()
+            settings = Settings(
+                api_key="key",
+                db_path=f"{directory}/ledger.db",
+                max_symbol_weight=0.1,
+                max_strategy_weight=0.2,
+                fixed_fraction=0.08,
+                max_sector_weight=0.3,
+                max_beta=0.7,
+                risk_url="http://risk.test",
+                risk_api_key="risk-key",
+            )
+
+            def risk_handler(http_request):
+                payload = __import__("json").loads(http_request.content)
+                return httpx.Response(
+                    200,
+                    json={
+                        "contract_version": "1",
+                        "proposal_id": payload["proposal_id"],
+                        "decision_id": "decision-1",
+                        "status": "approved",
+                    },
+                )
+
+            client = httpx.Client(transport=httpx.MockTransport(risk_handler))
+            gateway = RiskGateway("http://risk.test", "risk-key", client)
+            sources = SplitThenOkSources(batch, market)
+            app = create_app(settings, sources, gateway)
+            headers = {"X-API-Key": "key"}
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as api:
+                await api.post(
+                    "/v1/account/reconcile",
+                    json=account.model_dump(mode="json"),
+                    headers=headers,
+                )
+                for meta in metadata.values():
+                    await api.post(
+                        "/v1/assets/metadata",
+                        json=meta.model_dump(mode="json"),
+                        headers=headers,
+                    )
+                response = await api.post(
+                    "/v1/rebalances",
+                    json=request.model_dump(mode="json"),
+                    headers=headers,
+                )
+                assert response.status_code == 200, response.text
+                assert sources.calls == [["AAPL", "MSFT"], ["AAPL"]]
+                orders = response.json()["payload"]["orders"]
+                assert all(o["symbol"] != "MSFT" for o in orders)
             app.state.store.close()
             client.close()
 

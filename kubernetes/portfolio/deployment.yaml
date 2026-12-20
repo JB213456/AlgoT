@@ -24,6 +24,12 @@ spec:
           ports: [{containerPort: 8080, name: http}]
           env:
             - {name: PORTFOLIO_DB_PATH, value: /data/portfolio.sqlite3}
+            # Fail-closed, mirrors Execution_Engine and Signal Aggregator's
+            # bootstrap_mode gate: only "paper" is accepted (config.py's
+            # from_env raises otherwise). Lets optimise() trust a bootstrap
+            # contribution's self-reported edge for a brand-new strategy
+            # with no statistically-calibrated history yet.
+            - {name: PORTFOLIO_TRADING_MODE, value: paper}
             - {name: AGGREGATOR_URL, value: "http://algot-signal-aggregator.algot-core.svc.cluster.local:8080"}
             - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
             - {name: FEATURE_URL, value: "http://algot-feature-engineering.algot-core.svc.cluster.local:8080"}
