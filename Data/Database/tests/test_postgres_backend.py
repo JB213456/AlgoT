@@ -59,6 +59,9 @@ def test_write_is_idempotent_but_keeps_corrections(db):
     assert db.write(Dataset.BARS, [dict(bar)], provider="alpaca", source="backfill") == 0
     # Two identical rows in the same batch collapse to one insert.
     assert db.write(Dataset.BARS, [dict(bar), dict(bar)], provider="alpaca", source="backfill") == 0
+    # The same observation arriving from the other source (live ingestion
+    # vs a backfill of the same day) is not a new row either.
+    assert db.write(Dataset.BARS, [dict(bar)], provider="alpaca", source="live") == 0
     # A correction keeps the primary key but changes a value column, so it
     # is still inserted as a new row, not skipped.
     corrected = dict(bar, close=105.0)
@@ -388,3 +391,23 @@ def test_monitoring_status_has_the_expected_shape(db):
     }
     assert status["database_bytes"] > 0
 
+
+def test_schema_init_does_not_wait_on_a_long_running_writer(db):
+    """A restart must not queue behind an in-flight write transaction: a no-op
+    CREATE INDEX IF NOT EXISTS takes a SHARE lock that conflicts with it
+    (2026-12-20: unified-db failed its startup probe 9 times this way)."""
+    con = psycopg2.connect(DATABASE_URL)
+    try:
+        cur = con.cursor()
+        cur.execute("INSERT INTO observations_quotes (symbol, provider, source) VALUES ('LOCK', 'p', 's')")
+        done = threading.Event()
+
+        def start_second_instance():
+            with PostgresMarketDataDB(PostgresDBConfig(dsn=DATABASE_URL)):
+                done.set()
+
+        threading.Thread(target=start_second_instance, daemon=True).start()
+        assert done.wait(timeout=15), "schema init blocked behind an open write transaction"
+    finally:
+        con.rollback()
+        con.close()

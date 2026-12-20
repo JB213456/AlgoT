@@ -14,30 +14,128 @@ source today:
   ingestion), `Backfill/backfill_engine` (historical backfill CLI/groups,
   Alpaca + "London Strategic Edge"/LSE providers), `ingestion_runtime`
   (glue/runtime for the above). Packaged together into one `ingestion`
-  Docker image (`Data/Data_Ingestion/Dockerfile`).
-- `Core/Feature_Engineering` — independent point-in-time feature service,
-  reads only the database's HTTP API. Deployed to `algot-core` and running.
-  `Core/Portfolio_Manager`, `Core/Execution_Engine`, `Core/Risk_Management`
-  and `Core/Signal_Aggregator` also have complete, tested source and their
-  own CI pipelines (`portfolio-pipeline.yml` etc., wired to the same
-  reusable CI/security/docker-build workflows as every other service) —
-  but as of the 2026-12-11 paper-trading readiness audit none of the four
-  has ever been deployed to the cluster or committed to git (`git status`
-  still shows them `??` untracked), so their pipelines have real test
-  coverage but zero run history. All of `Monitoring/*` remains an empty
-  placeholder — no Prometheus/Grafana/Alloy/Loki/Alertmanager exists
-  anywhere in the cluster.
+  Docker image (`Data/Data_Ingestion/Dockerfile`). The `standard` group's
+  phases 1-5 (bars/fundamentals/corporate actions) run by default; phases
+  6 (`trades`) and 7 (`quotes`) backfill tick-level data via Alpaca's IEX
+  feed and must be requested explicitly (`--phase 6,7`) — tick volume is
+  orders of magnitude heavier than bars, so they default to a 30-day
+  window, not full history, and LSE returns `DatasetUnavailable` for both
+  (tick data is a paid LSE feed).
+- `Core/Feature_Engineering`, `Core/Portfolio_Manager`, `Core/Reconciler`,
+  `Core/Risk_Management`, `Core/Signal_Aggregator`, and `Core/Execution_Engine`
+  — all deployed to `algot-core` and running (confirmed live via `kubectl get
+  deploy,pods -n algot-core` on 2026-12-12); a full scheduled rebalance cycle
+  (Reconciler → Portfolio Manager → Signal Aggregator → Risk Gateway →
+  Execution Engine) has been verified end-to-end in paper mode (**known
+  wrong as of 2026-12-20**: the Execution Engine has been suspended since
+  its first second on 2026-12-11 and has never placed an order. Its
+  `reconcile()` demands the local ledger exactly match Alpaca and records a
+  cash baseline only for an empty account, but the paper account still holds
+  AAPL/AMZN/GOOGL ×2 plus 6 orders from 2026-07-08 placed by something else,
+  so it flags `unexpected_broker_order`/`position_mismatch`/
+  `cash_baseline_missing` every ~6s. Side effect: each re-suspend audited a
+  row (128k rows), making the full-chain `verify_audit` ~3s. Readiness ran it
+  inline in an `async def` against a 1s probe, so the pod was never ready
+  and restarted ~hourly. Code fixed 2026-12-20: suspend audits only the
+  transition, and readiness skips the chain check. The account state still
+  needs a reset or adoption decision). Execution
+  Engine is actively polling Alpaca's **paper** trading API
+  (`paper-api.alpaca.markets`) and Risk Management every few seconds — this
+  is a real, running, broker-connected paper-trading execution layer, not a
+  placeholder. Signal Aggregator's periodic `market observation {'outcomes':
+  N, 'contexts': N, 'deferred': N}` log line is **not** a signal-intake
+  count and reads `0`/`0`/`0` under entirely normal operation right after
+  signals arrive -- `outcomes` only increments once a signal's
+  `horizon_days` has actually elapsed (`observe_signal` in
+  `signal_aggregator/worker.py`) and `contexts` is a separate per-symbol
+  liquidity refresh; to check whether signals are actually arriving, check
+  a live strategy's own log for `POST .../v1/signals/legacy "HTTP/1.1 200
+  OK"` / `emitted N signal(s)` instead (see the `Strategies/` bullet below
+  for what was blocking that, resolved 2026-12-15). All of `Monitoring/*`
+  remains an empty placeholder — no Prometheus/Grafana/Alloy/Loki/
+  Alertmanager exists anywhere in the cluster.
 - `Strategies/` — a **separate, privately-excluded nested git repo**
   (`.gitignore`: `/Strategies/`, "the entire tree is intentionally
-  excluded"). Five signal-generation strategies (CatalystDrift,
-  MomentumResidual, LiquidityReversion, QualityCompound, AdaptiveTrend) plus
-  a `common` package (`strategy_common`: contracts, cost model, point-in-time
-  data access, backtest/walk-forward harness). Containerized together
-  (`Strategies/docker-compose.yml`, image `algot/strategies:latest`,
-  container `algot-strategies`) as **signal generation only** — it writes
-  `Signal` records to `/data/signals/*.jsonl`; it never places an order and
-  has no broker connectivity. No paper-trading or execution layer exists
-  anywhere in this repo yet.
+  excluded"). Eleven signal-generation strategies (CatalystDrift,
+  MomentumResidual, LiquidityReversion, QualityCompound, AdaptiveTrend,
+  LowVolBAB, HighLow52W, Accruals, MacroYieldCurve, CorporateActionDrift,
+  SectorReversion) plus a `common` package (`strategy_common`: contracts,
+  cost model, point-in-time data access, backtest/walk-forward harness,
+  `daemon.py`'s live signal loop). The original packaging
+  (`Strategies/docker-compose.yml`/`DEPLOYMENT.md`, one `algot/strategies`
+  image, `supervisord`-managed, JSONL-file signal output only) is for local
+  dev/backtesting; `DEPLOYMENT.md` does not describe the live cluster path
+  below and is known stale on that point.
+  On the cluster, `algot-strategies` runs two different kinds of workload
+  from that same image: one-off research/validation Jobs (PBO sweeps,
+  walk-forward validation — `Strategies/deployment/kubernetes/job-*.yaml`),
+  and, as of 2026-12-15, three continuous live-signal Kubernetes
+  Deployments (`high-low-52w-live`, `low-vol-bab-live`,
+  `sector-reversion-live` — manifests at
+  `Strategies/deployment/kubernetes/deployment-*-live.yaml`, not yet
+  extended to the other eight strategies) running `strategy_common.daemon`,
+  which POSTs each new `Signal` straight to `Core/Signal_Aggregator`'s
+  `/v1/signals/legacy` over HTTP (`AGGREGATOR_URL`/`AGGREGATOR_API_KEY`),
+  which is what carries them into the paper-trading execution layer above.
+  The Strategies workload itself still never places an order or holds
+  broker credentials directly.
+  **NetworkPolicy gotcha**: a Job's pod template carries
+  `app.kubernetes.io/name: strategy-runner`, which is what both
+  `algot-data`'s `database-ingress-strategies` NetworkPolicy (ingress into
+  the DB) and `algot-strategies`'s own `allow-database-egress` NetworkPolicy
+  (egress out of this namespace) key on. A Deployment can't reuse that
+  label as its own `app.kubernetes.io/name` (Deployment selectors must be
+  unique per Deployment), so each live Deployment instead carries a second,
+  shared label, `app.kubernetes.io/component: strategy-runner`, and there
+  is a second NetworkPolicy object on **each** side keyed on it
+  (`database-ingress-strategies.yaml`'s second `from` entry;
+  `network-policies.yaml`'s `allow-database-egress-live`). Forgetting
+  either side silently drops the traffic (no error, no connection-refused —
+  just a timeout) rather than failing loudly; this is exactly what left
+  Signal Aggregator reading no signals for the first ~45 minutes after
+  these three Deployments were created, and is why any future live
+  Deployment for one of the other eight strategies needs that same second
+  label, not just the Job-style one. The same gap existed a second time on
+  the egress side for reaching `algot-core` (POSTing a `Signal` to Signal
+  Aggregator) until `kubernetes/aggregator/network-policy.yaml`'s matching
+  ingress rule and `allow-aggregator-egress` were added alongside it.
+  A newly-created strategy Deployment's first health check can also take
+  several minutes to fail (4 retries × up to 90s each, see
+  `strategy_common/http_client.py`), not the few seconds you'd expect from a
+  real network failure — don't conclude a NetworkPolicy fix didn't work
+  from a quiet pod in the first ~6 minutes after it restarts; check again
+  after that, or just delete the pod to force an immediate retry.
+  **`bars_as_of`'s default `timeframe="1Day"`** depends on the
+  `algot-daily-bars-sync` CronJob (weekdays 21:30 UTC) for freshness, not
+  the continuous intraday REST/websocket ingestion -- a live strategy
+  self-suspends with `"latest SPY bar is N h old (limit 36.0h)"` if that
+  CronJob's last run is stale or partially failed; `market-backfill
+  --symbol=SPY --dataset=bars` (single-symbol CLI, `backfill_engine/cli.py`)
+  is a much faster targeted fix than re-running the full `standard`
+  172-symbol group when only a couple of reference symbols are stale and
+  the DB is already under contention.
+  **Signal Aggregator's `STRATEGIES` allowlist**
+  (`Core/Signal_Aggregator/signal_aggregator/contracts.py`) must list every
+  strategy name a live Deployment actually sends (`strategy_common.daemon`'s
+  `_submit_to_aggregator` deliberately doesn't catch that POST's errors, so
+  an unlisted name 500s and crashes the whole live-signal cycle, not just
+  that one signal) -- this list was still only the original 5 strategies as
+  of 2026-12-15 even though 11 exist; fixed by adding the other 6, but
+  watch for the same gap on any future strategy's first live deploy.
+  **Reconciler/Risk Management `422 INVALID_STATE_UPDATE`**: Risk
+  Management's `Snapshot.consistent()` (`Core/Risk_Management/risk_management
+  /contracts.py`) independently recomputes equity as
+  `cash + sum(quantity * instrument price)` from the same payload and
+  rejects the whole update if that disagrees with `equity_history[-1]` by
+  more than ~1bp. `build_risk_snapshot` (`Core/Reconciler/reconciler/
+  service.py`) used to source that value from Alpaca's own
+  `account["equity"]` -- a separately-marked, separately-timed number that
+  almost never agreed that closely with prices this same Reconciler cycle
+  had just fetched for `instruments`. Fixed 2026-12-15 by computing
+  `equity_history`'s value from the same `cash`/`positions`/`instrument
+  price` already in the payload, so the two agree by construction instead
+  of by coincidence -- if this 422 ever comes back, suspect a new source of
+  cross-service price disagreement before suspecting the tolerance itself.
 - `infrastructure/terraform` — the OCI free-tier cluster, VCN, OKE,
   object storage, policies (`infrastructure/terraform/policies/free-tier`).
 - `kubernetes/` — raw manifests (not Helm) for `algot-data` (database +
@@ -109,10 +207,16 @@ service, `market-data-db-unified` (`Data/Database/market_data_db/unified.py`
 DB connection. One DuckDB file holds every dataset as
 `observations_<dataset>` tables (bars, trades, quotes, corporate_actions,
 earnings, financial_statements, fundamentals, macro, options_*, reference).
-Every observation is retained, including exact duplicates and later
-corrections; deduplication happens only at read time via `dedup=
-"exact"|"canonical"|None` (canonical collapses across `provider`, exact
-doesn't).
+Later corrections are retained as new rows, but an **exact re-send is
+dropped on insert**: `write()`'s `_duplicate_predicate` skips any incoming
+row whose primary key and every value column match a stored row, ignoring
+`ingested_at`, `raw` and (since 2026-12-20) `source` -- so a backfill of a
+window live ingestion already wrote no longer stores a second copy.
+(Several notes below say `write()` "never deduplicates on insert"; that
+was wrong -- this check was live from the 2026-12-17 cutover, so the
+2026-12-18 quotes "bloat" was most likely real tick volume, not
+duplicates; inferred from ~5M quotes/symbol-month, not measured.) Read-time `dedup="exact"|"canonical"|None` still applies
+on top (canonical collapses across `provider`, exact doesn't).
 
 This replaced an older, split architecture (separate `market-data-db`
 service + per-adapter storage) via a verified migration — the unified
@@ -124,6 +228,365 @@ is retained; some older one-off Jobs may still reference its old URL
 (`market-data-db:8000` / `.svc...:8000`) instead of the unified one
 (`market-data-db-unified:8001`) — check `MARKET_DATA_DB_URL` on any Job
 before trusting its output.
+
+**DuckDB single-writer ceiling, and the Postgres migration under way (as
+of 2026-12-16)**: DuckDB allows only one write transaction at a time;
+`UnifiedMarketDataDB` serializes every call through one
+`threading.RLock()`. Under heavy concurrent backfill writes, FastAPI's
+threadpool filled up with requests blocked on that lock, leaving no worker
+free to answer `/health` — kubelet's liveness probe then killed an
+otherwise-healthy pod repeatedly (36 restarts over 8h, 2026-12-16 quotes
+backfill). Fixed immediately by bounding `write()`'s lock wait to 2.0s
+(mirroring `health()`'s existing bounded wait), returning 503 on
+contention, which the backfill client's existing retry logic
+(`RETRYABLE_STATUS` in `retry.py`) already handles. Separately, the
+underlying ceiling is being removed by migrating the whole backend to
+Postgres (real MVCC, many concurrent writers) — `market_data_db/
+postgres_backend.py`'s `PostgresMarketDataDB`, selected via
+`UNIFIED_DB_BACKEND=postgres` in `server/unified_app.py` (still defaults
+to `duckdb`; not wired to anything live). It runs as a second container
+(`postgres-backend`) in the *same pod* as the existing `unified-db`
+container in `kubernetes/database/unified-statefulset.yaml`, sharing the
+existing 80GB PVC under its own `/data/postgres` subdirectory, rather than
+a dedicated OCI volume — a new volume needs OCI's 50GB minimum, and this
+cluster only has ~20GB of free-tier storage headroom left. Credentials are
+in the `market-data-db-postgres-auth` Secret (keys `user`/`password`/`db`).
+Image built as `database-postgres` (`Data/Database/postgres/Dockerfile`,
+`FROM postgres:16-bookworm`) through the same signed-build pipeline as
+every other image — note its apt sources need the same http→https rewrite
+as `Data/Database/Dockerfile` (this cluster's build environment only
+allows outbound 443), plus a one-time unverified `ca-certificates`
+bootstrap first (this base image, unlike that one, starts with none
+installed at all), and `gosu` is deleted rather than patched since the
+non-root `USER 10001:10001` means it's never actually invoked. Phase 1
+(schema init, `write()`/`read()`/`point_in_time()`) and Phase 2 (the
+remaining ~27 methods: row_count/coverage/migration_status/duplicates/
+dedup-purge/delete-provider/recompute_coverage/gaps/get_latest/
+aggregate_bars/task-queue/provider-cooldown/provider-reservation/
+monitoring_status) are both ported and parity-tested
+(`tests/test_postgres_backend.py`, skipped unless `DATABASE_URL` is set)
+against both a throwaway local Postgres and the live in-cluster sidecar.
+`backup()`/`restore()` (DuckDB-file-snapshot-specific) and
+`storage_status()` (reads a DuckDB file path) are deliberately not
+ported — they need a different mechanism (`pg_dump`) or don't apply to a
+Postgres connection at all; still open questions for a later phase.
+
+**Phase 3 (historical migration) and Phase 4 (cutover) are done, as of
+2026-12-17.** `UNIFIED_DB_BACKEND=postgres` is live; the DuckDB file on the
+shared PVC stopped being written at the moment of cutover (its last write,
+by mtime, was 2026-12-16 20:44 UTC) and is now kept only as a pre-cutover
+reference, not decommissioned yet (Phase 5).
+
+**The cutover immediately broke live writes almost completely, silently,
+for ~22 hours — read this before touching `postgres_backend.py`'s write
+path again.** `PostgresMarketDataDB.write()`'s dedup check
+(`_duplicate_predicate`) compared every column — including `symbol` and
+`timestamp`, the leading columns of the only index on each
+`observations_<dataset>` table (`{table}_symbol_time`) — using the
+null-safe `IS NOT DISTINCT FROM` operator. That operator is not sargable:
+Postgres could not use the index at all, and instead hash-joined every
+single write's dedup subquery against the *entire* table. At the table
+sizes this reached within the first day after cutover (quotes ~68M rows,
+bars ~38M, trades ~24M), that full-table join took minutes per write batch
+under real traffic and starved everything behind it in the same process,
+including `/health` — which is why this surfaced as what looked like
+repeated OOM kills (exit code 137) rather than a slow query. It wasn't
+memory: `/proc/<pid>/status` and the cgroup's own `memory.current` were
+both sampled live, every few seconds, through multiple restart cycles, and
+never approached the 2Gi container limit. The actual failing resource was
+visible directly in Postgres the whole time — `SELECT * FROM
+pg_stat_activity WHERE state = 'active'` showed 17–26 queries stuck for
+1–11+ minutes each on `BufFileWrite`/`DataFileRead` (disk-spilled hash
+join), which is the fastest way to tell "slow query" apart from "OOM" or
+"probe misconfiguration" and should be the first thing checked if
+`unified-db` ever crash-loops again. **Fix**: for any column declared
+`nullable=False` in `schema.py` (symbol and timestamp always are), `=` is
+exactly as correct as `IS NOT DISTINCT FROM` — but sargable. Verified with
+`EXPLAIN ANALYZE` against a real 200k-row table: the old predicate did a
+`Seq Scan` (353ms); the new one does an `Index Scan` (0.8ms).
+
+Three other fixes landed during the same incident, chasing the wrong
+layer before the query itself was found — all still worth keeping as real
+improvements, none of them were the actual fix for the crash loop:
+- `PostgresMarketDataDB` now uses a real `psycopg2.pool.ThreadedConnectionPool`
+  (`_connection()`) instead of one shared connection behind a lock — the
+  original motivation (a write-drop regression under the old single-
+  connection design) was real and this fixed it. `maxconn: int = 12` in
+  `PostgresDBConfig` (see its own comment for the tuning history: raising
+  it to 25 CPU-saturated the 1-core `postgres-backend` sidecar via
+  parallel-query workers, now disabled via `max_parallel_workers*=0`
+  args on that container; shrinking it to 5–8 chasing the OOM theory did
+  nothing, because `read()`'s pandas DataFrame is built *after* the
+  connection is already back in the pool, so pool size was never what
+  bounded that memory).
+- `unified_app.py`'s `lifespan()` bounds concurrent request processing via
+  `anyio.to_thread.current_default_thread_limiter().total_tokens = 10`,
+  and a `malloc_trim(0)` middleware runs after every response to return
+  freed glibc heap arenas to the OS. Both reduced a separate, smaller,
+  real memory creep under sustained load; neither was the crash-loop fix.
+- `ReadRequest.exclude_raw` (and a server-side default cap,
+  `_MAX_UNBOUNDED_READ_ROWS = 300_000`, applied whenever a read omits
+  `limit`) both still make sense defensively — Feature Engineering and
+  Portfolio Manager both pass `exclude_raw: True` since neither reads the
+  `raw` JSON payload column — but they were optimizing reads, and the
+  incident was a write-path query plan problem.
+- `health()`'s Postgres branch now calls a dedicated `ping()` that opens
+  its own short-timeout connection outside the shared pool
+  (`connect_timeout`/`statement_timeout` both 2s), instead of going
+  through `_connection()`. Worth keeping (a saturated pool should never be
+  able to take `/health` down with it) but did not fix this incident
+  either, since the actual blocker was the slow query holding connections,
+  not the pool's own accounting.
+`unified-db`'s liveness/readiness probes also gained explicit
+`failureThreshold: 6` (mirroring the identical, already-fixed CPU-
+saturation issue on `postgres-backend`'s own probe) — again a real
+improvement for genuine brief slowness, not sufficient on its own since
+the stuck queries outlasted any reasonable threshold.
+
+**Data gap from the incident**: live trades/quotes/bars ingestion for the
+full `standard` group was effectively zero from shortly after cutover
+(2026-12-16 ~21:17 UTC) through the fix landing (2026-12-17 19:06:55 UTC);
+`algot-daily-bars-sync` also failed for the same reason (started 2026-12-16
+21:30 UTC, timed out). Recovered via `run-group-backfill.sh standard
+--phase 1,4,5,6,7` for that window. Running a backfill concurrently with
+live trading-hours ingestion is itself not free — `SYMBOL_CONCURRENCY = 5`
+in `groups/standard.py` already reflects an earlier, similar lesson
+("enough symbol tasks finished... sent ~20 concurrent requests to the
+DB's single 1-CPU pod, which couldn't even answer its own health check in
+time").
+
+**Two more real bugs surfaced running that recovery backfill concurrently
+with live ingestion (2026-12-18), both now fixed and deployed** — this
+confirms the restarts seen while the backfill ran were not "expected,
+not alarming" brief contention as first assumed; each had a real,
+fixable cause:
+
+- **`algot-data-monitor`'s CronJob and `deployment/scripts/
+  assert-data-protection.sh` were both calling `/v1/datasets/{ds}/
+  row-count?dedup=none` on `trades`/`quotes`/`bars` every 30 minutes**,
+  which does a real `SELECT COUNT(*)` — a full sequential scan, and at
+  these tables' size (tens of millions of rows each) that's minutes of
+  CPU per call, piling up in `pg_stat_activity` on top of backfill/
+  ingestion load. Fixed by adding `approx_row_count()`
+  (`postgres_backend.py`) — Postgres's own `pg_class.reltuples` catalog
+  estimate, refreshed by autovacuum, instead of a real count — behind a
+  new `?approx=true` query param on the same route. `row_count(dedup=
+  None)`'s exact `COUNT(*)` path is untouched (the dedup-purge round
+  trip and its own tests need the real number); only the two monitoring
+  callers were switched to the approximate one.
+- **`/health` was a plain sync FastAPI route, so it ran through the same
+  shared `anyio` thread limiter (`total_tokens = 10`, see above) as every
+  other route** — when 10 concurrent backfill/ingestion reads or writes
+  were each legitimately slow (not stuck: real work under real load, a
+  sequential scan or a CPU-capped container, confirmed via
+  `pg_stat_activity` showing only a handful of ordinary slow `SELECT`s,
+  never the old stuck-query pileup pattern), the health check couldn't
+  even get a thread to run on, no matter how fast `db.ping()`/`SELECT 1`
+  itself was, and queued behind them until kubelet's own probe timeout
+  fired first. This is why raising `failureThreshold` and adding the
+  pool-bypassing `ping()` (both above) never fully stopped the restarts
+  once the system was under enough concurrent load — neither addressed a
+  thread-scheduling bottleneck in front of the database layer entirely.
+  Fixed with a dedicated `anyio.CapacityLimiter(2)` just for `/health`
+  (`unified_app.py`), so it always gets a thread regardless of how busy
+  the shared pool is. Verified holding `restartCount` at 0 for a
+  sustained 20+ minute window under real concurrent backfill + live-
+  ingestion load (previously restarting every 20–30 minutes) — a real
+  fix, but not the last one (see below): it stopped the *thread-pool*
+  bottleneck, not a separate one in front of even that.
+- **A fourth bug, found ~3.5 hours into the same recovery backfill
+  (2026-12-18): `/health`'s own `CapacityLimiter(2)` fix above doesn't
+  help if the request can't even be dispatched** — `unified_app.py`'s
+  `_release_freed_heap_memory` middleware (see the malloc_trim comment
+  above) called `_libc.malloc_trim(0)` directly in the `async def`
+  middleware body, not offloaded to a thread. That's a blocking glibc
+  call that walks the whole heap and gets slower as the heap fragments
+  under request churn — called inline like this, it blocks the entire
+  single-threaded asyncio event loop for its duration, for *every*
+  request, including dispatching `/health`'s own coroutine, regardless
+  of any thread limiter downstream of that dispatch. Ruled out CPU
+  throttling (`cpu.stat`'s `throttled_usec` was negligible on both
+  containers), memory pressure (166Mi/2Gi), and Postgres saturation
+  (16/100 connections, no stuck queries in `pg_stat_activity`) before
+  landing on this — `/health` had been timing out via kubelet's probe
+  for ~150 minutes with none of the previously-fixed symptoms present,
+  which is what pointed at something still running synchronously
+  in-process rather than a resource ceiling. Fixed by wrapping the call
+  in `await anyio.to_thread.run_sync(_libc.malloc_trim, 0)`.
+
+If `unified-db` restarts again under real load in the future, check in
+this order: `pg_stat_activity` for a genuine stuck-query pileup (the
+original predicate bug's signature) first; if queries look merely slow
+but normal, check CPU throttling/memory/connection-pool saturation on
+both containers next; if none of those are pegged either, suspect a
+blocking call left running inline in an `async def` route or middleware
+(the malloc_trim bug's signature) — it starves the event loop itself,
+which no per-route thread limiter can fix, and leaves no trace in any
+of the above. If it instead hangs at `Waiting for application startup`
+until the startup probe (30×5s) kills it, look for a long-running write
+transaction (`pg_stat_activity`): `_init_schema`'s DDL used to run `CREATE
+INDEX IF NOT EXISTS` on every start, which takes a SHARE lock even when the
+index exists and queues behind any open writer (9 restarts on 2026-12-20
+during a bulk quotes reload). It now checks `pg_indexes` first
+(`ensure_index`, test `test_schema_init_does_not_wait_on_a_long_running_writer`).
+Deployed 2026-12-20 together with the `{table}_symbol_timeframe_time` index
+line below, after that index had been built by hand.
+
+**Phase 5 (DuckDB decommission) is done, as of 2026-12-18.** The pre-
+cutover `/data/unified` tree (the DuckDB file, its local backup
+snapshots, and the WAL -- 24GB total) was deleted once the Postgres path
+had run clean through the three bug fixes above and a sustained
+stability window. It forced recovering 8GB of headroom, not just
+tidiness: the shared 80GB PVC had hit 91% full (7.8GB free) with the
+recovery backfill's quotes phase self-suspending ("database free space
+... is below the safety threshold") because Postgres's own data had
+grown to 47GB and the old snapshot was still sitting on the same volume
+at 24GB. The PVC itself (`market-data-db-data`, `reclaimPolicy: Retain`)
+was not deleted, only its old content -- the policy exists precisely so
+a destructive mistake here doesn't take the volume down with it.
+The StatefulSet's `verified-migration` init container, which asserted
+`/data/unified/.migration-verified` and the DuckDB file existed before
+every pod start, was removed in the same change (`kubernetes/database/
+unified-statefulset.yaml`) -- deleting those files without also removing
+that check would have made every future pod restart fail at startup.
+
+**A second, worse disk incident followed the same day, from a different
+cause: `--start`/`--end` silently did nothing for phases 6/7.** The
+recovery backfill's quotes phase (`--phase 7`) was relaunched with no
+explicit date range, expecting it to target only the real outage gap.
+Instead it ran phase 7's hardcoded 30-day default window across all 170
+symbols -- and because `write()` never deduplicates on insert (every
+observation is retained by design, see "The unified database" above),
+most of that 30-day window already had data from normal ingestion, so
+this just appended a near-complete second copy of it.
+`observations_quotes` grew from ~68M rows (48GB after this) to 251M rows
+in a few hours, driving the shared PVC from 61% to 88% full before the
+job was caught and killed. **Fixed two ways:**
+- `groups/standard.py`'s phases 6/7 now actually honor `--start`/`--end`
+  when given (they previously silently applied to phase 1 only, despite
+  looking like general overrides from the CLI). When they're *not* given,
+  phases 6/7 still fall back to the 30-day default but now print a loud
+  warning naming the duplication risk, so an unscoped run is never silent
+  again.
+- Recovering from the bloat itself needed its own lesson: deduplicating
+  251M rows in place is expensive no matter how it's done --
+  `remove_duplicate_observations_all_symbols`'s GROUP BY-on-every-column
+  approach (including the `raw` text column) took nearly an hour on a
+  single heavy symbol before being abandoned; a narrower
+  primary-key-only join (`symbol`, `timestamp`, `provider`, matching the
+  table's actual unique-tick semantics) was far cheaper per symbol but
+  still many minutes each across 169 symbols with no incremental
+  visibility if run as one transaction. In the end, since all of
+  `quotes`' data turned out to be recent (~36 days old, confirmed by
+  checking `min(timestamp)` across several symbols before deciding), it
+  was faster and safer to `TRUNCATE TABLE observations_quotes` outright
+  (instant, reclaims disk immediately) and re-run a correctly-scoped
+  backfill (explicit `--start`/`--end` covering the real window) than to
+  dedupe 251M rows row-by-row. TRUNCATE is only safe when the data being
+  thrown away is fully reconstructible from the provider within its
+  retention window -- check the data's actual age first, the same way,
+  before reaching for it again.
+If a backfill phase looks like it's writing far more data or taking far
+longer than expected, check first whether `--start`/`--end` actually
+reached the phase that's running (print the resolved date range, don't
+assume a CLI flag's docstring is accurate) before assuming the slowness
+is normal tick-data volume.
+
+**Quotes volume doesn't fit, and tick backfills had no coverage tracking
+(2026-12-19).** The correctly-scoped quotes re-backfill (2026-11-18 →
+12-17) refilled `observations_quotes` to 274M rows / 52GB after only ~46 of
+170 symbols, hit the free-space guard at 91%, and failed. That's about
+5M rows (~1GB) per symbol-month, so a full 30-day, 170-symbol quotes
+history is ~160GB and **cannot fit on the 80GB PVC**. Nothing live needs
+it anyway: Feature Engineering reads the last 2 days of quotes, Portfolio
+Manager/Reconciler only the latest. Quotes were truncated again; keep any
+quotes backfill to a few days. Separately, `backfill_trades`/
+`backfill_quotes` (`engine.py`) never consulted or recorded the coverage
+store the way bars do, so any rerun or Job retry (`backoffLimit: 2`) of a
+tick window re-appended it. They now share `_backfill_ticks`, which skips
+already-covered UTC days (`_uncovered_days`, inclusive on both ends;
+Alpaca treats a date-only `end` as the whole day) and never records today
+as covered. Old tick windows fetched before this change have no coverage
+records, so a rerun over them still duplicates once. Duplicate checks on
+2026-12-19 found trades and bars essentially clean (SPY: 0 exact trade
+dups; 13 bar dups, handled by read-time dedup), so no cleanup was done.
+Also found the same day: `market-data-db-unified-backup` (weekly CronJob)
+fails with HTTP 501 because `backup()` was never ported to Postgres (see
+Phase 2 above) -- **there is no working market-DB backup since the
+cutover**. `unified-db` was SIGKILLed once (137, 2026-12-19 18:06 UTC)
+while ad-hoc full-table `COUNT`/`GROUP BY` queries over the 274M-row
+quotes table ran via `psql` alongside normal load; run such analytics
+against a `TABLESAMPLE` or an index-bounded symbol/time range instead.
+`build-arm64-images.sh` smoke-tests locally under emulation even with
+`BUILD_MODE=cluster`; after a host reboot it fails with `exec format
+error` until `docker run --privileged --rm tonistiigi/binfmt --install
+arm64` is re-run (the image has already been pushed unsigned by then).
+
+**Re-download safeguards (2026-12-20).** Three layers now stop a backfill
+re-fetching or re-storing data it already has: (1) the coverage store
+(per-Job sqlite, restored from Object Storage) skips covered bar ranges
+and, since 2026-12-19, covered trade/quote days; (2) `restore-
+checkpoints.sh` now fails a backfill Job's init container
+(`REQUIRE_CHECKPOINT=1` in `backfill-job.yaml`) when the snapshot list or
+download errors, instead of silently starting with empty coverage and
+re-downloading everything -- an empty bucket is still a normal first run,
+and live ingestion (no `REQUIRE_CHECKPOINT`) still only warns; (3) the
+DB's insert-time duplicate check ignores `source`, so even a re-download
+that gets past (1) stores nothing new. `approx_row_count()` also now
+clamps Postgres's `reltuples = -1` (never-analyzed table) to 0.
+
+**Data usage and retention review (2026-12-20).** What actually reads the
+big tables: daily bars (Feature Engineering filters `timeframe ==
+"1Day"`; every strategy's `bars_as_of` defaults to it); quotes only over
+the last 5 days (Reconciler `spread_fraction`, Portfolio Manager's hedge
+check) or 2 days (Feature Engineering). **Nothing reads `trades` or any
+intraday bar timeframe** -- trades were collected for trade-based
+features that `Core/Feature_Engineering/README.md` says are not
+implemented. The user chose to keep trades and all intraday bars for now.
+Quotes were cut to 12-17/12-18 only. With trades kept, there wasn't room
+for an in-place `VACUUM FULL`, so the kept rows were exported (`COPY ...
+TO STDOUT | gzip`), the table truncated, and the rows reloaded. Lesson:
+streaming a multi-GB `COPY FROM STDIN` through `kubectl exec -i` drops
+with `i/o timeout` partway and leaves orphaned server-side COPYs blocking
+each other. Copy the files onto the PVC (`/data/reload`) and load them
+inside the pod with `COPY stg FROM PROGRAM 'gunzip -c ...'` plus
+`INSERT ... ON CONFLICT (_observation_id) DO NOTHING`, which makes any
+retry idempotent. There is still **no automatic quotes retention**: each
+quotes backfill adds ~7-9GB per trading day across 168 symbols, so trim
+old quotes by hand after any quotes backfill.
+
+**No paper trades since ~2026-12-16: daily-bar reads too slow
+(diagnosed 2026-12-20).** Symptom: Reconciler logs `reconciler cycle
+failed: timed out` every cycle, so Risk Management never gets a snapshot
+and stays unready (503 `/health/ready`), nothing is approved, and Execution
+Engine has nothing to place. Cause: `observations_bars`' only index was
+`(symbol, timestamp)`, but each symbol has ~550 intraday rows (1Min/5Min/
+...) per `1Day` bar, so every `timeframes=["1Day"]` read (Reconciler,
+Feature Engineering, every strategy's `bars_as_of`) fetches all intraday
+rows from disk to keep a few hundred: 2 symbols took 43.7s against the
+Reconciler's 45s client timeout. Those reads pile up in `pg_stat_activity`
+on `BufferIO`/`DataFileRead`. Fix: a `(symbol, timeframe, timestamp)` index
+(`postgres_backend.py` schema init). On the live 39M-row table, build it by
+hand with `CREATE INDEX CONCURRENTLY` **before** deploying any database
+image that contains it: otherwise `ensure_index` builds it at startup,
+non-concurrently, on 39M rows, which locks writes and outlasts the 150s
+startup probe, so `unified-db` crash-loops. **Done 2026-12-20 23:48 UTC**
+(`CREATE INDEX CONCURRENTLY`, 38 min, 1.46GB). A 2-symbol 1Day read went
+from 43.7s to 1ms. Reconciler cycles succeed again and Risk Management is
+ready. While the index was building, the old slow reads still piled up and
+`unified-db` failed its liveness probe 3 times; that stopped once the index
+was valid. Its last phase ("waiting for old snapshots") waits for every
+query that started before it, so it ends only once those slow reads drain.
+**Still open (2026-12-20): Execution Engine places no orders.** It has
+been self-suspended since 2026-12-11, because the Alpaca paper account
+holds leftover July positions and orders the engine doesn't recognise.
+While suspended it appended a "suspend" audit row every ~6s (128k rows).
+`/health/ready` (an `async def`) re-verified that whole hash chain
+synchronously on every probe, about 3s each, which blocked the event loop.
+So `/health/live` also timed out and the pod restarted about hourly (~222
+restarts over 9 days). A probe fix is in the working tree, not deployed
+yet. What to do with the paper account's old positions is a decision for
+the user.
 
 ### Point-in-time data model — the sharp edge
 Every row has both `timestamp` (when the thing happened) and `ingested_at`
@@ -244,6 +707,30 @@ Don't leave both the old and new image sitting around after a successful
 deploy — clean up as the last step of the build-and-deploy flow, not a
 separate "someone will get to it" task.
 
+### Keep this file (and the docs it points at) current as you go
+This file, and the READMEs/DEPLOYMENT.md files it describes, are guidance
+for whoever (human or Claude) picks this repo up next — including you,
+later in a context-compacted session. Treat a stale fact here the same as
+a bug: fix it in the same piece of work that made it stale, not as a
+follow-up someone else does later.
+- When you deploy new infra (a new Deployment/CronJob/NetworkPolicy, a
+  renamed service, a changed URL or port, a new namespace), update the
+  relevant section of this file before ending your turn — not just when the
+  user separately asks for a documentation pass.
+- When you find and fix a bug whose root cause wasn't obvious from the code
+  (a silent timeout, a label/selector mismatch, a contract drift between
+  two services), write down the symptom and the cause here, briefly, so the
+  next session recognizes it immediately instead of re-diagnosing it from
+  scratch.
+- When you discover that an existing doc describes something the cluster no
+  longer does (or never did the way the doc says), say so in this file at
+  minimum (a one-line "known stale" pointer), even if you don't have budget
+  to rewrite that doc itself in the same turn.
+- Prefer a short, dated note ("as of 2026-12-15, ...") over a confident
+  timeless claim for anything that depends on live cluster state — it will
+  go stale regardless; a date lets the next reader judge whether to trust
+  it or re-check.
+
 ## Installed skills
 
 These are the Claude Code skills available in this environment and what
@@ -284,6 +771,15 @@ each is for:
 - **schedule** — create/manage cloud scheduled tasks (cron or one-off).
 - **claude-api** — reference for the Claude API/Anthropic SDK (models,
   pricing, tool use, caching, etc.).
+- **quantitative-research** — third-party (community) systematic-trading
+  research persona: backtesting methodology, alpha validation, factor
+  models, statistical arbitrage, walk-forward analysis. Use for
+  `Strategies/` work.
+- **strategy-critique** — third-party (community) adversarial review of a
+  trading strategy: tries to find why it will blow up (edge rationale,
+  capacity/scaling, failure modes, hidden risks, operational readiness).
+  Use before scaling up capital on a `Strategies/` strategy or when a
+  backtest looks "too good."
 - **claude-in-chrome** — drive the Claude-in-Chrome browser extension.
 - **run** — launch/drive this project's app to see a change working (falls
   back to generic patterns per project type since there's no app-launch

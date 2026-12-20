@@ -8,10 +8,22 @@ data:
   restore-checkpoints.sh: |
     #!/bin/sh
     # Restore the newest backfill-coverage snapshot, if one exists.
-    # Never fails the pod: with no snapshot the backfill engine simply
-    # rebuilds coverage, which costs provider quota but loses no data.
+    # A bucket with no snapshot yet is a normal first run. A list/download
+    # that FAILS is not: continuing with an empty store makes a backfill
+    # re-download everything it already has (hours of provider quota and DB
+    # load). With REQUIRE_CHECKPOINT=1 (backfill Jobs) that fails the pod so
+    # the Job retries; without it (live ingestion) it warns and carries on.
     set -u
     mkdir -p "$CHECKPOINT_DIR"
+
+    unusable() {
+      if [ "${REQUIRE_CHECKPOINT:-0}" = "1" ]; then
+        echo "FATAL: $1; refusing to start with empty coverage (REQUIRE_CHECKPOINT=1)" >&2
+        exit 1
+      fi
+      echo "WARNING: $1; starting with empty coverage" >&2
+      exit 0
+    }
 
     if [ -f "$CHECKPOINT_DIR/market_data.sqlite3" ]; then
       echo "checkpoint store already present; leaving it untouched"
@@ -34,7 +46,8 @@ data:
       --fields name,timeCreated \
       --all \
       --query 'sort_by(data,&"time-created")[-1].name' \
-      --raw-output 2>/dev/null)
+      --raw-output 2>/tmp/restore-list.err) \
+      || unusable "could not list checkpoint snapshots: $(tail -n 3 /tmp/restore-list.err)"
 
     if [ -z "${LATEST:-}" ] || [ "$LATEST" = "null" ]; then
       echo "no checkpoint snapshot found; starting with empty coverage"
@@ -49,8 +62,8 @@ data:
         --file "$CHECKPOINT_DIR/market_data.sqlite3" 2>&1; then
       echo "checkpoint restored"
     else
-      echo "WARNING: restore failed; starting with empty coverage" >&2
       rm -f "$CHECKPOINT_DIR/market_data.sqlite3"
+      unusable "restore of $LATEST failed"
     fi
     exit 0
 

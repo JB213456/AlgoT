@@ -102,6 +102,27 @@ def _missing_ranges(covered: list[tuple[str, str]], start: str, end: str) -> lis
     return gaps
 
 
+def _uncovered_days(covered: list[tuple[str, str]], start: str, end: str,
+                    today: Optional[datetime] = None) -> tuple[list[tuple[str, str]], str]:
+    """Trades/quotes coverage is whole UTC days, both ends inclusive (unlike
+    _missing_ranges, which treats start == end as empty). Returns the
+    contiguous runs of [start, end] not inside any covered range, plus the
+    last day that may be recorded as covered -- yesterday, since today is
+    still trading and recording it would hide the rest of the day forever."""
+    day, last = _parse_date(start).date(), _parse_date(end).date()
+    recordable = ((today or datetime.now(timezone.utc)).date() - timedelta(days=1)).isoformat()
+    runs: list[tuple[str, str]] = []
+    while day <= last:
+        d = day.isoformat()
+        if not any(cs[:10] <= d <= ce[:10] for cs, ce in covered):
+            if runs and runs[-1][1] == (day - timedelta(days=1)).isoformat():
+                runs[-1] = (runs[-1][0], d)
+            else:
+                runs.append((d, d))
+        day += timedelta(days=1)
+    return runs, recordable
+
+
 def _chunk_range(start: str, end: str, chunk_days: int) -> list[tuple[str, str]]:
     s, e = _parse_date(start), _parse_date(end)
     if s >= e:
@@ -452,6 +473,45 @@ class BackfillEngine:
             await self._apply_cooldown(stat, provider_name, exc)
         return stat
 
+    async def backfill_trades(self, provider_name: str, symbol: str, start: str, end: str) -> RunStats:
+        return await self._backfill_ticks(provider_name, symbol, start, end, "trades")
+
+    async def backfill_quotes(self, provider_name: str, symbol: str, start: str, end: str) -> RunStats:
+        return await self._backfill_ticks(provider_name, symbol, start, end, "quotes")
+
+    async def _backfill_ticks(self, provider_name: str, symbol: str, start: str, end: str,
+                              dataset: str) -> RunStats:
+        # write() never deduplicates, so without coverage tracking every rerun
+        # or Job retry of a tick window appended a second full copy of it.
+        provider = self.providers[provider_name]
+        provider_symbol = self._provider_symbol(provider_name, symbol)
+        fetch = provider.fetch_trades if dataset == "trades" else provider.fetch_quotes
+        stat = RunStats(provider=provider_name, dataset=dataset, symbol=symbol, resolution="n/a")
+        try:
+            covered = db.get_covered_ranges(self.conn, provider_name, provider_name, dataset, symbol, "tick")
+            runs, recordable = _uncovered_days(covered, start, end)
+            if not runs:
+                logger.info("%s/%s %s: already fully covered", provider_name, symbol, dataset)
+            total = 0
+            for r_start, r_end in runs:
+                rows = 0
+                async for page in fetch(provider_symbol, r_start, r_end):
+                    if self.market_db_client:
+                        await self.market_db_client.ingest_many(page)
+                    rows += len(page)
+                total += rows
+                if r_start <= recordable:
+                    db.record_covered_range(self.conn, provider_name, provider_name, dataset, symbol, "tick",
+                                             r_start, min(r_end, recordable), rows, _now_iso())
+                    self.conn.commit()
+            stat.rows = total
+        except DatasetUnavailable as exc:
+            stat.error = str(exc)
+            logger.warning("%s/%s %s unavailable: %s", provider_name, symbol, dataset, exc)
+        except (QuotaExceeded, RetryAfterTooLong) as exc:
+            await self._apply_cooldown(stat, provider_name, exc)
+        return stat
+
     async def run(self, symbol: str, providers: list[str], datasets: list[str], start: str, end: str,
                    resolutions: Optional[list[str]] = None) -> list[RunStats]:
         all_stats: list[RunStats] = []
@@ -472,4 +532,8 @@ class BackfillEngine:
                 all_stats.append(await self.backfill_fundamentals(provider_name, symbol))
             if "corporate_actions" in datasets:
                 all_stats.append(await self.backfill_corporate_actions(provider_name, symbol, start, end))
+            if "trades" in datasets:
+                all_stats.append(await self.backfill_trades(provider_name, symbol, start, end))
+            if "quotes" in datasets:
+                all_stats.append(await self.backfill_quotes(provider_name, symbol, start, end))
         return all_stats

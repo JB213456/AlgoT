@@ -229,9 +229,19 @@ class PostgresMarketDataDB:
                     created_at_ns BIGINT NOT NULL, updated_at_ns BIGINT NOT NULL
                 )
             """)
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS tasks_claim ON tasks (status, provider, priority, available_at_ns)"
-            )
+            # Like the ALTERs below: CREATE INDEX IF NOT EXISTS still takes a
+            # SHARE lock on the table before noticing the index exists, so on
+            # every startup it queued behind any long-running write (observed
+            # 2026-12-20: a bulk quotes reload kept unified-db failing its
+            # startup probe, 9 restarts). Only issue it for a missing index.
+            cur.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
+            existing_indexes = {row[0] for row in cur.fetchall()}
+
+            def ensure_index(name: str, ddl: str) -> None:
+                if name not in existing_indexes:
+                    cur.execute(f"CREATE INDEX IF NOT EXISTS {name} {ddl}")
+
+            ensure_index("tasks_claim", "ON tasks (status, provider, priority, available_at_ns)")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS provider_cooldowns (
                     provider VARCHAR PRIMARY KEY,
@@ -281,10 +291,13 @@ class PostgresMarketDataDB:
                             f'{sql_type(f, dialect="postgres")}'
                         )
                 if spec.symbol_col:
-                    cur.execute(
-                        f'CREATE INDEX IF NOT EXISTS {table}_symbol_time '
-                        f'ON {table} ("{spec.symbol_col}", "{spec.time_col}")'
-                    )
+                    ensure_index(f"{table}_symbol_time", f'ON {table} ("{spec.symbol_col}", "{spec.time_col}")')
+                if spec.symbol_col and "timeframe" in spec.schema.names:
+                    # 1Day reads otherwise scan every intraday row for the
+                    # symbol (~550x more, 2026-12-20). On a live table build
+                    # this CONCURRENTLY by hand first; here it is a no-op.
+                    ensure_index(f"{table}_symbol_timeframe_time",
+                                 f'ON {table} ("{spec.symbol_col}", "timeframe", "{spec.time_col}")')
 
     def _duplicate_predicate(self, ds: Dataset, spec: DatasetSpec) -> str:
         """Same semantics as unified.py's _duplicate_predicate: a batch row
@@ -314,7 +327,10 @@ class PostgresMarketDataDB:
             return f't."{c}" {op} s."{c}"'
 
         pk_cols = set(spec.primary_key)
-        value_cols = [n for n in spec.schema.names if n not in pk_cols and n not in ("ingested_at", "raw")]
+        # source excluded too: a backfill re-fetch of a tick/bar live ingestion
+        # already stored is the same observation, not a correction.
+        value_cols = [n for n in spec.schema.names
+                      if n not in pk_cols and n not in ("ingested_at", "raw", "source")]
         pk_match = " AND ".join(cmp(c) for c in spec.primary_key)
         value_match = " AND ".join(cmp(c) for c in value_cols)
         predicate = pk_match if not value_cols else f"{pk_match} AND {value_match}"
@@ -529,7 +545,8 @@ class PostgresMarketDataDB:
         ds = Dataset(dataset)
         table = f"observations_{ds.value}"
         with self._connection() as con, con.cursor() as cur:
-            cur.execute("SELECT reltuples::bigint FROM pg_class WHERE relname = %s", (table,))
+            # reltuples is -1 until the table's first VACUUM/ANALYZE.
+            cur.execute("SELECT GREATEST(reltuples, 0)::bigint FROM pg_class WHERE relname = %s", (table,))
             row = cur.fetchone()
             return int(row[0]) if row and row[0] is not None else 0
 

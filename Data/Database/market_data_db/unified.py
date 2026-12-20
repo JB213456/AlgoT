@@ -273,7 +273,10 @@ class UnifiedMarketDataDB:
         here and is inserted as a new row, same as today.
         """
         pk_cols = set(spec.primary_key)
-        value_cols = [n for n in spec.schema.names if n not in pk_cols and n not in ("ingested_at", "raw")]
+        # source excluded too: a backfill re-fetch of a tick/bar live ingestion
+        # already stored is the same observation, not a correction.
+        value_cols = [n for n in spec.schema.names
+                      if n not in pk_cols and n not in ("ingested_at", "raw", "source")]
         # IS NOT DISTINCT FROM throughout, not plain '=': a nullable primary-key
         # column (e.g. financial_statements/earnings' period_end_date) would
         # otherwise never match between two NULLs ('NULL = NULL' is NULL, not

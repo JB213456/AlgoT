@@ -60,6 +60,8 @@ spec:
               value: instance_principal
             - name: BACKUP_BUCKET
               value: algot-backups
+            - name: REQUIRE_CHECKPOINT
+              value: "1"
             - name: OCI_NAMESPACE
               value: __OCI_NAMESPACE__
             - name: CHECKPOINT_DIR

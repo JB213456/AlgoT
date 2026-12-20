@@ -129,6 +129,9 @@ def test_write_is_idempotent_but_keeps_corrections(tmp_path):
         # Two identical rows in the same batch collapse to one insert too.
         assert db.write(Dataset.BARS, [dict(bar), dict(bar)], provider="alpaca", source="backfill") == 0
         assert db.row_count(Dataset.BARS, dedup=None) == 1
+        # The same observation from the other source (live vs backfill) too.
+        assert db.write(Dataset.BARS, [dict(bar)], provider="alpaca", source="live") == 0
+        assert db.row_count(Dataset.BARS, dedup=None) == 1
         # A correction keeps the same primary key but changes a value column,
         # so it must still be inserted as a new row, not skipped.
         corrected = dict(bar, close=105.0)
