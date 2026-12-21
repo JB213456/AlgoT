@@ -34,7 +34,6 @@ TF_DIR="${TF_DIR:-$REPO_ROOT/infrastructure/terraform}"
 TERRAFORM="${TERRAFORM:-terraform}"
 DIGEST_FILE="${DIGEST_FILE:-$REPO_ROOT/deployment/manifests/arm64-digests.json}"
 STORAGE_BUDGET_GB="${STORAGE_BUDGET_GB:-5}"
-NS="${NS:-algot-data}"
 
 APPLY=0
 case "${1:-}" in
@@ -70,10 +69,14 @@ for ref in json.loads(pathlib.Path(sys.argv[1]).read_text()).values():
 PY
 fi
 
+# Every namespace, not just algot-data: images recorded outside
+# arm64-digests.json (e.g. algot-strategies, whose digest lives in the
+# excluded Strategies/ tree) are only protected because a pod runs them, and
+# their cosign referrers are only read once their digest is protected.
 CLUSTER_SEEN=0
-if kubectl get ns "$NS" --request-timeout=15s >/dev/null 2>&1; then
-  kubectl get pods -n "$NS" -o json --request-timeout=30s 2>/dev/null \
-    | python3 -c '
+PODS_JSON="$WORK/pods.json"
+if kubectl get pods --all-namespaces -o json --request-timeout=30s > "$PODS_JSON" 2>/dev/null; then
+  python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 for p in d.get("items", []):
@@ -83,7 +86,7 @@ for p in d.get("items", []):
             iid = cs.get("imageID") or ""
             if "@" in iid:
                 print(iid.split("@", 1)[1])
-' >> "$WORK/protected.txt" && CLUSTER_SEEN=1
+' < "$PODS_JSON" >> "$WORK/protected.txt" && CLUSTER_SEEN=1
 fi
 
 sort -u "$WORK/protected.txt" -o "$WORK/protected.txt"

@@ -46,8 +46,10 @@ jobs:
       # any scanner, so the gate guarding it is tested before it is trusted:
       # an expired, unjustified or undocumented suppression must be
       # rejected, not quietly honoured.
-      - name: Test the security-exception gate
-        run: python -m pytest deployment/scripts/test_validate_security_exceptions.py -q
+      # registry-gc.sh deletes registry manifests; its test guards against it
+      # deleting the cosign signatures of an image a pod still runs.
+      - name: Test the security-exception gate and registry GC protection
+        run: python -m pytest deployment/scripts/test_validate_security_exceptions.py deployment/scripts/test_registry_gc.py -q
       - name: Validate time-limited security exceptions
         run: python3 deployment/scripts/validate-security-exceptions.py
       - name: Scan tracked history for secrets
