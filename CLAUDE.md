@@ -39,7 +39,8 @@ source today:
   signals arrive -- `outcomes` only increments once a signal's
   `horizon_days` has actually elapsed (`observe_signal` in
   `signal_aggregator/worker.py`) and `contexts` is a separate per-symbol
-  liquidity refresh; to check whether signals are actually arriving, check
+  liquidity refresh (it read 0 for every symbol until a 2026-12-21 fix,
+  see the aggregator note below; it should now be well above 0); to check whether signals are actually arriving, check
   a live strategy's own log for `POST .../v1/signals/legacy "HTTP/1.1 200
   OK"` / `emitted N signal(s)` instead (see the `Strategies/` bullet below
   for what was blocking that, resolved 2026-12-15). All of `Monitoring/*`
@@ -52,7 +53,22 @@ source today:
   LowVolBAB, HighLow52W, Accruals, MacroYieldCurve, CorporateActionDrift,
   SectorReversion) plus a `common` package (`strategy_common`: contracts,
   cost model, point-in-time data access, backtest/walk-forward harness,
-  `daemon.py`'s live signal loop). The original packaging
+  `daemon.py`'s live signal loop). **As of 2026-12-21, six more
+  intraday-feature strategies exist in code only** (OrderFlowImbalance,
+  OpeningRangeBreakout, IntradaySectorDispersion, SpreadShock, RateShock,
+  EarningsGap; shared code in `strategy_common/intraday.py` +
+  `runner_kit.py`): unit-tested; a 9-variant PBO grid sweep per strategy over
+  2024-12-04..2026-12-18 (2026-12-21, from a one-off local parquet copy of
+  the DB) found no edge (best deflated Sharpe 0.40, needs ~0.95;
+  OpeningRangeBreakout/IntradaySectorDispersion/EarningsGap negative in every
+  variant). Minute bars start 2024-12-04; 2025-03-10 has none and 2024-12-23
+  stops at 10:22 ET. The two least-bad, OrderFlowImbalance and RateShock,
+  were put on paper trading 2026-12-21 at default params (image, allowlist
+  and `*-live` Deployments, see below); the other four are in code only.
+  They compute features from that day's 1Min bars after the close and fill
+  at the next **open** (`runner_kit`); live, those 1Min bars come only from
+  live ingestion's REST snapshot poller (the 21:30 sync is `1Day` only),
+  ~300-365 of 390 per symbol on a normal day. The original packaging
   (`Strategies/docker-compose.yml`/`DEPLOYMENT.md`, one `algot/strategies`
   image, `supervisord`-managed, JSONL-file signal output only) is for local
   dev/backtesting; `DEPLOYMENT.md` does not describe the live cluster path
@@ -60,11 +76,12 @@ source today:
   On the cluster, `algot-strategies` runs two different kinds of workload
   from that same image: one-off research/validation Jobs (PBO sweeps,
   walk-forward validation — `Strategies/deployment/kubernetes/job-*.yaml`),
-  and, as of 2026-12-15, three continuous live-signal Kubernetes
-  Deployments (`high-low-52w-live`, `low-vol-bab-live`,
-  `sector-reversion-live` — manifests at
-  `Strategies/deployment/kubernetes/deployment-*-live.yaml`, not yet
-  extended to the other eight strategies) running `strategy_common.daemon`,
+  and five continuous live-signal Kubernetes Deployments
+  (`high-low-52w-live`, `low-vol-bab-live`, `sector-reversion-live` since
+  2026-12-15; `order-flow-imbalance-live`, `rate-shock-live` since
+  2026-12-21 — manifests at
+  `Strategies/deployment/kubernetes/deployment-*-live.yaml`, not extended
+  to the other strategies) running `strategy_common.daemon`,
   which POSTs each new `Signal` straight to `Core/Signal_Aggregator`'s
   `/v1/signals/legacy` over HTTP (`AGGREGATOR_URL`/`AGGREGATOR_API_KEY`),
   which is what carries them into the paper-trading execution layer above.
@@ -105,14 +122,53 @@ source today:
   is a much faster targeted fix than re-running the full `standard`
   172-symbol group when only a couple of reference symbols are stale and
   the DB is already under contention.
+  **Live daemons froze their view of the DB at pod start (fixed
+  2026-12-21).** `PITDataAccess.ingestion_snapshot` is meant to stay fixed
+  for a backtest run. The live loop reused one instance forever, so every
+  row ingested after the pod started was invisible to the strategy. The
+  three live Deployments emitted signals once at startup (2026-12-15) and
+  then self-suspended every cycle with an ever-growing "latest SPY bar is
+  N h old" while the DB had newer bars. Restarting only hides it for one
+  day. `run_live_loop` now calls `pit.refresh()` each cycle (new snapshot,
+  caches cleared; test `test_live_loop_sees_bars_ingested_after_startup`).
+  First deployed as `algot-strategies@sha256:6d6b967c…` via `kubectl set
+  image` on the three `*-live` Deployments (that image is now deleted; all
+  five run `10aa0e94…`, which includes this fix). If a live strategy reports a bar age
+  that doesn't match the newest row in `observations_bars`, suspect this
+  class of bug first. On a Monday before the 21:30 UTC daily-bars job,
+  "~78h old" is normal (Friday's bar exceeds the 36h limit).
   **Signal Aggregator's `STRATEGIES` allowlist**
   (`Core/Signal_Aggregator/signal_aggregator/contracts.py`) must list every
   strategy name a live Deployment actually sends (`strategy_common.daemon`'s
   `_submit_to_aggregator` deliberately doesn't catch that POST's errors, so
   an unlisted name 500s and crashes the whole live-signal cycle, not just
   that one signal) -- this list was still only the original 5 strategies as
-  of 2026-12-15 even though 11 exist; fixed by adding the other 6, but
-  watch for the same gap on any future strategy's first live deploy.
+  of 2026-12-15 even though 11 exist; fixed by adding the other 6, and
+  OrderFlowImbalance/RateShock added 2026-12-21 -- watch for the same gap
+  on any future strategy's first live deploy. Also: `algot-strategies` is
+  a private OCIR repo, so `cosign verify` there needs a registry login
+  (the build script verifies while logged in); anonymous verify is DENIED.
+  **Fixed 2026-12-21: `deployment/scripts/registry-gc.sh --apply` didn't
+  protect the strategies image's signatures.** It protected only digests in
+  `deployment/manifests/arm64-digests.json` and pods in `algot-data`, so the
+  `algot-strategies` image (recorded in the excluded `Strategies/` tree,
+  running in `algot-strategies`) had its cosign signature/SBOM manifests
+  listed as "untagged, superseded". It now reads pods in every namespace;
+  `deployment/scripts/test_registry_gc.py` (run in `reusable-security.yml`)
+  covers it. An image not in the digest file and not running in any pod is
+  still unprotected, so record it there or keep it running. As of
+  2026-12-21 all five `*-live` Deployments run
+  `algot-strategies@sha256:10aa0e94…`.
+  **Fixed 2026-12-21: the aggregator's market-context/outcome reads never
+  succeeded.** `worker.py`'s `MarketReader.rows` read `bars` with no
+  `timeframes` filter and a 1200-row cap, so 45 days of 1Min bars tripped
+  the cap and every symbol logged `market context deferred ... row limit
+  reached` (`contexts: 0`): no liquidity context and no observed outcome
+  for any signal, so no strategy could ever leave bootstrap mode. It now
+  sends `timeframes: ["1Day"]` for `bars` (deployed as
+  `algot-signal-aggregator@sha256:74133d8c…`; first cycle after: `contexts:
+  76`). `deferred` still counts signals whose horizon hasn't elapsed --
+  that part is normal.
   **Reconciler/Risk Management `422 INVALID_STATE_UPDATE`**: Risk
   Management's `Snapshot.consistent()` (`Core/Risk_Management/risk_management
   /contracts.py`) independently recomputes equity as
