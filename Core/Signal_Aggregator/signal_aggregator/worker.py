@@ -22,9 +22,14 @@ class MarketReader:
         self.owned = client is None
 
     def rows(self, dataset, symbol, start, end, snapshot):
-        response = self.client.post(f'/v1/datasets/{dataset}/point-in-time', json={
-            'symbols': [symbol], 'start': start.isoformat(), 'end': end.isoformat(),
-            'as_of': snapshot.isoformat(), 'dedup': 'canonical', 'limit': 1200})
+        body = {'symbols': [symbol], 'start': start.isoformat(), 'end': end.isoformat(),
+                'as_of': snapshot.isoformat(), 'dedup': 'canonical', 'limit': 1200}
+        if dataset == 'bars':
+            # Every caller treats each bar as one trading day. Without this the
+            # DB's 1Min bars (~400/day) fill the 1200-row cap and every
+            # context/outcome read is deferred.
+            body['timeframes'] = ['1Day']
+        response = self.client.post(f'/v1/datasets/{dataset}/point-in-time', json=body)
         response.raise_for_status()
         result = response.json()['rows']
         if len(result) >= 1200:

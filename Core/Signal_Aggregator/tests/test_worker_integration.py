@@ -13,8 +13,11 @@ def test_jsonl_restart_and_observed_outcome():
     signal_day = now - timedelta(days=100)
     dates = [signal_day + timedelta(days=i) for i in range(35)]
     dates += [now - timedelta(days=i) for i in range(25, 0, -1)]
-    bars = [{'timestamp': day.replace(hour=0).isoformat(), 'close': 100 + i,
+    bars = [{'timestamp': day.replace(hour=0).isoformat(), 'timeframe': '1Day', 'close': 100 + i,
              'volume': 100_000} for i, day in enumerate(dates)]
+    # Enough recent 1Min bars to trip the reader's 1200-row cap if it ever stops asking for 1Day only.
+    bars += [{'timestamp': (now - timedelta(minutes=m)).isoformat(), 'timeframe': '1Min', 'close': 1,
+              'volume': 1} for m in range(1, 2000)]
     calls = []
     def api(request):
         assert request.headers['X-API-Key'] == 'db-key'
@@ -23,8 +26,10 @@ def test_jsonl_restart_and_observed_outcome():
         if request.url.path.endswith('/bars/point-in-time'):
             start = datetime.fromisoformat(data['start'])
             end = datetime.fromisoformat(data['end'])
+            wanted = data.get('timeframes')
             return httpx.Response(200, json={'rows': [b for b in bars
-                if start <= datetime.fromisoformat(b['timestamp']) <= end]})
+                if start <= datetime.fromisoformat(b['timestamp']) <= end
+                and (not wanted or b['timeframe'] in wanted)]})
         return httpx.Response(200, json={'rows': []})
     client = httpx.Client(base_url='http://market.test', transport=httpx.MockTransport(api),
                           headers={'X-API-Key': 'db-key'})
@@ -51,6 +56,8 @@ def test_jsonl_restart_and_observed_outcome():
         assert abs(outcome - .02) < 1e-10
         assert store.market_context('AAPL', now)['liquidity_usd'] > 1_000_000
         assert any('corporate_actions' in path for path, _ in calls)
+        assert all(body.get('timeframes') == ['1Day'] for path, body in calls if path.endswith('/bars/point-in-time'))
+        assert not any('timeframes' in body for path, body in calls if 'corporate_actions' in path)
         store.close()
         reopened = Store(f'{directory}/state.db')
         assert ingest_files(directory, reopened, now)['created'] == 0

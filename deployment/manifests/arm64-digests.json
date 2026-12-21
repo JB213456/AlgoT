@@ -7,6 +7,6 @@
   "portfolio-manager": "lhr.ocir.io/lrkpmg9jl1yz/algot-portfolio-manager@sha256:348b81943952ee0300539241dda1f06ddcbd6ed394d5765c3d906b235e3b6020",
   "reconciler": "lhr.ocir.io/lrkpmg9jl1yz/algot-reconciler@sha256:299c328d9015317eea9d4921964a7429bf4072eead1d6f8d15ad3b16db07e0db",
   "risk-management": "lhr.ocir.io/lrkpmg9jl1yz/algot-risk-management@sha256:e6d61dbac2a0ce08f3da2add364f57fcfe584d4b1644394a450a2809920f7d1c",
-  "signal-aggregator": "lhr.ocir.io/lrkpmg9jl1yz/algot-signal-aggregator@sha256:25b8740e5047f1369c6dcf28695c51a3fa0745268350d31b55a72c859e112cb2",
+  "signal-aggregator": "lhr.ocir.io/lrkpmg9jl1yz/algot-signal-aggregator@sha256:74133d8c79814f72cf5bef9977f2082a7fe7ae78adb11b632dd987b36f61cb52",
   "toolbox": "lhr.ocir.io/lrkpmg9jl1yz/algot-toolbox@sha256:ef512599dae42ee1a7a27054b5fb5da80ae7ea4ddfe48e537cf83ca445508823"
 }

@@ -176,3 +176,12 @@ def test_stale_rejected_and_legacy_endpoint():
                 assert (await client.post('/v1/signals/legacy',json=legacy,headers=h)).json()['status']=='duplicate'
             app.state.store.close()
     asyncio.run(run())
+
+@pytest.mark.parametrize('strategy', ['OrderFlowImbalance', 'RateShock', 'SectorReversion'])
+def test_live_strategy_names_are_accepted(strategy):
+    # An unlisted name 500s the legacy POST and crashes that strategy's live cycle.
+    assert signal(1, strategy=strategy).strategy == strategy
+
+def test_unknown_strategy_is_rejected():
+    with pytest.raises(ValueError):
+        signal(1, strategy='NotAStrategy')

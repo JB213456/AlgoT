@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 STRATEGIES = frozenset({
     'CatalystDrift', 'MomentumResidual', 'LiquidityReversion', 'QualityCompound', 'AdaptiveTrend',
     'LowVolBAB', 'HighLow52W', 'Accruals', 'MacroYieldCurve', 'CorporateActionDrift', 'SectorReversion',
+    'OrderFlowImbalance', 'RateShock',  # added 2026-12-21 with their *-live paper Deployments
 })
 SYMBOL = re.compile(r'^[A-Z][A-Z0-9.\-]{0,15}$')
 
