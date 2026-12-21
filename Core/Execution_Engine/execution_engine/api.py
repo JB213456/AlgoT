@@ -83,9 +83,10 @@ def create_app(settings=None, broker=None, risk=None, market=None):
     async def live(): return {"status": "ok"}
 
     @app.get("/health/ready")
-    async def ready():
+    def ready():
+        # No verify_audit here: it re-hashes the whole chain (seconds), which
+        # blew the 1s probe; submit/reconcile/resume still verify and fail closed.
         try:
-            service.verify_audit()
             service.db.execute("SELECT 1").fetchone()
             if worker and not worker.is_alive():
                 raise ValueError("stream worker stopped")

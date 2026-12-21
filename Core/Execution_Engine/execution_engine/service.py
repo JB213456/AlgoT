@@ -98,6 +98,10 @@ class ExecutionService:
 
     def suspend(self, reason):
         with self.lock:
+            # Audit transitions only: re-auditing every ~6s reconcile grew the
+            # chain to 128k rows (2026-12-20) and made verify_audit take ~3s.
+            if self.suspended():
+                return
             with self.atomic():
                 self.db.execute("UPDATE controls SET value='true' WHERE key='suspended'")
                 self.audit("suspend", {"reason": reason})

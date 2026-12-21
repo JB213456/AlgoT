@@ -27,18 +27,9 @@ source today:
   deploy,pods -n algot-core` on 2026-12-12); a full scheduled rebalance cycle
   (Reconciler → Portfolio Manager → Signal Aggregator → Risk Gateway →
   Execution Engine) has been verified end-to-end in paper mode (**known
-  wrong as of 2026-12-20**: the Execution Engine has been suspended since
-  its first second on 2026-12-11 and has never placed an order. Its
-  `reconcile()` demands the local ledger exactly match Alpaca and records a
-  cash baseline only for an empty account, but the paper account still holds
-  AAPL/AMZN/GOOGL ×2 plus 6 orders from 2026-07-08 placed by something else,
-  so it flags `unexpected_broker_order`/`position_mismatch`/
-  `cash_baseline_missing` every ~6s. Side effect: each re-suspend audited a
-  row (128k rows), making the full-chain `verify_audit` ~3s. Readiness ran it
-  inline in an `async def` against a 1s probe, so the pod was never ready
-  and restarted ~hourly. Code fixed 2026-12-20: suspend audits only the
-  transition, and readiness skips the chain check. The account state still
-  needs a reset or adoption decision). Execution
+  wrong as of 2026-12-20**: the Execution Engine has never placed an order.
+  It has been suspended since 2026-12-11; see "Still open (2026-12-20):
+  Execution Engine places no orders" below). Execution
   Engine is actively polling Alpaca's **paper** trading API
   (`paper-api.alpaca.markets`) and Risk Management every few seconds — this
   is a real, running, broker-connected paper-trading execution layer, not a
@@ -577,16 +568,29 @@ ready. While the index was building, the old slow reads still piled up and
 `unified-db` failed its liveness probe 3 times; that stopped once the index
 was valid. Its last phase ("waiting for old snapshots") waits for every
 query that started before it, so it ends only once those slow reads drain.
-**Still open (2026-12-20): Execution Engine places no orders.** It has
-been self-suspended since 2026-12-11, because the Alpaca paper account
-holds leftover July positions and orders the engine doesn't recognise.
-While suspended it appended a "suspend" audit row every ~6s (128k rows).
-`/health/ready` (an `async def`) re-verified that whole hash chain
-synchronously on every probe, about 3s each, which blocked the event loop.
-So `/health/live` also timed out and the pod restarted about hourly (~222
-restarts over 9 days). A probe fix is in the working tree, not deployed
-yet. What to do with the paper account's old positions is a decision for
-the user.
+**Execution Engine was suspended 2026-12-11 → 2026-12-21.** The Alpaca paper
+account held July positions and orders the engine hadn't placed.
+`reconcile()` flags every broker order in `GET /v2/orders?status=all` that
+isn't in its own ledger, and filled orders stay in that history forever, so
+closing positions via the API can never clear it. While suspended, it
+appended a "suspend" audit row every ~6s (128k rows), and `/health/ready`
+(an `async def`) re-verified that whole hash chain synchronously on every
+probe. That blocked the event loop, `/health/live` timed out, and the pod
+restarted about hourly (~244 restarts).
+Fixed 2026-12-21:
+- Probe/suspend fix deployed as `algot-execution-engine@sha256:84ab2d1f…`.
+- Switched to a fresh paper account (account number `PA31W3LO1`). New
+  key/secret/account-id rotated in Vault (`algot-alpaca-api-key`,
+  `-secret-key`, `-account-id`, shared with live ingestion and the
+  daily-bars CronJob) and in the local `Data/Data_Ingestion/.env`, then
+  `vault-secrets.sh sync` + `sync-core` and a rollout restart of
+  execution-engine, reconciler and data-ingestion.
+- First reconcile recorded `initial_cash` 100000, and
+  `POST /v1/controls/resume` succeeded.
+`ALPACA_ACCOUNT_ID` must be the account's UUID (`/v2/account` `id`), not the
+`PA…` account number. Rotate keys only for the specific secrets, not via
+`vault-secrets.sh push`: `push` re-sends every secret from local `.env`
+files and can overwrite others with stale local values.
 
 ### Point-in-time data model — the sharp edge
 Every row has both `timestamp` (when the thing happened) and `ingested_at`

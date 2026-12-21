@@ -509,3 +509,13 @@ def _attempt_submit(service):
         return service.submit("proposal-1", "order-1")["state"]
     except Exception as exc:
         return type(exc).__name__
+
+
+def test_repeated_suspend_audits_only_the_transition(engine):
+    service, _, _ = engine
+    def count():
+        return service.db.execute("SELECT COUNT(*) FROM audit WHERE event='suspend'").fetchone()[0]
+    before = count()
+    for _ in range(3):
+        service.suspend("reconciliation discrepancy")
+    assert service.suspended() and count() == before + 1

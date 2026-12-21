@@ -1,7 +1,7 @@
 {
   "database": "lhr.ocir.io/lrkpmg9jl1yz/algot-database@sha256:70a5733819a8b9eb7500a43c689b94856d4251c3630ca202cb3e9c3b717c9814",
   "database-postgres": "lhr.ocir.io/lrkpmg9jl1yz/algot-database-postgres@sha256:55439d7ed88bcdff2f5b33d40f51ed2058f649eefbc933f65192c35e38b2a77a",
-  "execution-engine": "lhr.ocir.io/lrkpmg9jl1yz/algot-execution-engine@sha256:3c94c8bc3f97ffcb27af610d28e343e7d15d083c2b70d56b172eab7e85af01b7",
+  "execution-engine": "lhr.ocir.io/lrkpmg9jl1yz/algot-execution-engine@sha256:84ab2d1f3489cf20f4dc03fe13d3d5dfdcd94875026fd29e8c7e09ee8e3dbfaa",
   "feature-engineering": "lhr.ocir.io/lrkpmg9jl1yz/algot-feature-engineering@sha256:a87d7f468d5f57871e4ca6eaaeac8467b5e2ae1b3d7511e29d6912c007f7e43d",
   "ingestion": "lhr.ocir.io/lrkpmg9jl1yz/algot-ingestion@sha256:f0782fbfa2a52e4ecbc36762f739ce45ce27be14728f87e6226656b37a9693bd",
   "portfolio-manager": "lhr.ocir.io/lrkpmg9jl1yz/algot-portfolio-manager@sha256:348b81943952ee0300539241dda1f06ddcbd6ed394d5765c3d906b235e3b6020",
