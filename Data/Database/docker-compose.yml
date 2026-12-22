@@ -1,0 +1,24 @@
+# Local development instance of the unified database.
+services:
+  market-data-db-unified:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: algot/market-data-db-unified:dev
+    environment:
+      UNIFIED_DB_PATH: /data/market_data.duckdb
+      MARKET_DATA_DB_API_KEYS: ${MARKET_DATA_DB_API_KEYS:?set MARKET_DATA_DB_API_KEYS in .env}
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - unified_market_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  unified_market_data:
+    name: algot_market_data_unified

@@ -1,0 +1,72 @@
+# Deny everything by default, then permit only the three egress flows the
+# subnet router actually needs. No ingress rule is needed: Tailscale's
+# tunnel rides a single pod-initiated outbound TCP connection to the
+# coordination/DERP service, so return traffic is already-established, not
+# new ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: algot-tailscale
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: algot-tailscale
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Tailscale's coordination server and DERP relay are reached over HTTPS;
+# there is no fixed CIDR to scope this to.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-tailscale-https-egress
+  namespace: algot-tailscale
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The advertised route's actual destination: the Kubernetes API server's
+# private endpoint, 10.0.0.3, inside the /28 API subnet. The NSG side of
+# this (infrastructure/terraform/modules/security's api_ingress_pods_6443)
+# already allows any pod to reach it; this is Calico's separate policy
+# layer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-k8s-api-egress
+  namespace: algot-tailscale
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/28}
+      ports:
+        - protocol: TCP
+          port: 6443

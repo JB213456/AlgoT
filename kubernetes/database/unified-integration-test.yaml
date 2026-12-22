@@ -1,0 +1,53 @@
+# Render __TOOLBOX_IMAGE__ and create the script ConfigMap before running.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: market-data-db-unified-test-
+  namespace: algot-data
+  labels:
+    app.kubernetes.io/name: market-data-db-unified-test
+    algot.io/role: test
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: market-data-db-unified-test
+        algot.io/role: test
+        algot.io/database-client: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ocir-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: tests
+          image: __TOOLBOX_IMAGE__
+          command: [python3, /tests/unified_live_service_tests.py]
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001" }
+          envFrom:
+            - secretRef: { name: market-data-db-client }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - { name: tests, mountPath: /tests, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tests
+          configMap: { name: unified-integration-test-script, defaultMode: 0555 }
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }

@@ -1,0 +1,79 @@
+# Enabled after migration, capacity measurement and an isolated restore.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: market-data-db-unified-backup
+  namespace: algot-data
+  labels:
+    app.kubernetes.io/name: market-data-db-unified-backup
+    app.kubernetes.io/part-of: algot
+spec:
+  schedule: "45 2 * * 0"
+  timeZone: Etc/UTC
+  suspend: false
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 3600
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: market-data-db-unified-backup
+            algot.io/role: maintenance
+            algot.io/database-client: "true"
+            algot.io/oci-metadata: "true"
+        spec:
+          restartPolicy: Never
+          serviceAccountName: algot-maintenance
+          automountServiceAccountToken: false
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: market-data-db-unified
+                  topologyKey: kubernetes.io/hostname
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            fsGroupChangePolicy: OnRootMismatch
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: __TOOLBOX_IMAGE__
+              command: [/bin/sh, /scripts/backup-unified-database.sh]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: OCI_CLI_AUTH, value: instance_principal }
+                - { name: BACKUP_BUCKET, value: algot-backups }
+                - { name: OCI_NAMESPACE, value: __OCI_NAMESPACE__ }
+                - { name: DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001" }
+                - { name: BACKUP_DIR, value: /data/unified/backups }
+                - { name: KEEP_LOCAL, value: "2" }
+              envFrom:
+                - secretRef: { name: market-data-db-client }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+              volumeMounts:
+                - { name: data, mountPath: /data }
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: data
+              persistentVolumeClaim: { claimName: market-data-db-data }
+            - name: scripts
+              configMap: { name: maintenance-scripts, defaultMode: 0555 }
+            - name: tmp
+              emptyDir: { sizeLimit: 256Mi }

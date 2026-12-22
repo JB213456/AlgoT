@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "algot-signal-aggregator"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "prometheus-client>=0.20,<1", "pydantic>=2.10,<3"]
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.14,<1"]
+[tool.setuptools.packages.find]
+include = ["signal_aggregator*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

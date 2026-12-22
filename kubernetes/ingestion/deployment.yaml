@@ -1,0 +1,241 @@
+# Live Alpaca ingestion.
+#
+# Checkpoint durability without a third block volume:
+#   OCI's minimum block volume is 50 GB. With 100 GB of boot volumes and the
+#   80 GB database volume, a dedicated checkpoint volume would total 230 GB
+#   and breach the 200 GB Always Free allowance. Instead the backfill
+#   coverage store lives on an emptyDir that an init container restores from
+#   Object Storage (free, 20 GB) at startup and a sidecar snapshots
+#   periodically. That survives pod restarts AND node replacement, which a
+#   node-local volume would not.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-ingestion
+  namespace: algot-data
+  labels:
+    app.kubernetes.io/name: data-ingestion
+    app.kubernetes.io/part-of: algot
+    app.kubernetes.io/component: ingestion
+spec:
+  replicas: 1
+  # Two live ingestion processes would double-subscribe the Alpaca feed and
+  # duplicate writes, so the old pod must stop before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: data-ingestion
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: data-ingestion
+        app.kubernetes.io/part-of: algot
+        app.kubernetes.io/component: ingestion
+        # Grants database access under the database-ingress policy.
+        algot.io/database-client: "true"
+        # Grants the instance-metadata egress the snapshot sidecar needs.
+        algot.io/oci-metadata: "true"
+    spec:
+      serviceAccountName: data-ingestion
+      automountServiceAccountToken: false
+      # live_runner traps SIGTERM, stops the engine and flushes buffered
+      # events to the database before exiting.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        runAsGroup: 10002
+        fsGroup: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # Restores the newest backfill-coverage snapshot so a rescheduled pod
+        # resumes historical downloads instead of restarting them.
+        - name: restore-checkpoints
+          image: __TOOLBOX_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: [/bin/sh, /scripts/restore-checkpoints.sh]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OCI_CLI_AUTH
+              value: instance_principal
+            - name: BACKUP_BUCKET
+              value: algot-backups
+            - name: OCI_NAMESPACE
+              value: __OCI_NAMESPACE__
+            - name: CHECKPOINT_DIR
+              value: /data/backfill_coverage
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /data
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: live-ingestion
+          image: __INGESTION_IMAGE__
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MARKET_DATA_DB_URL
+              value: http://market-data-db-unified.algot-data.svc.cluster.local:8001
+            - name: LIVE_HEARTBEAT_PATH
+              value: /tmp/live_ingestion_heartbeat
+            - name: LIVE_DB_FLUSH_INTERVAL_SECONDS
+              value: "5"
+            # 60s was too tight once the websocket actually carried real
+            # volume (ALPACA_WS_MAX_SYMBOLS fixed 2026-12-15, see the
+            # comment on that var below): sustained real tick volume for
+            # even 6 liquid symbols is CPU-bound enough on this container's
+            # 600m limit to delay the single asyncio event loop's heartbeat
+            # tick past 60s under normal load, not just under a hang, so the
+            # liveness probe was crash-looping a healthy, busy process every
+            # few minutes. 180s is a mitigation, not the real fix -- the
+            # real fix is moving the heartbeat write off the event loop
+            # (e.g. a dedicated thread) so it can't be starved by CPU-bound
+            # coroutines at all; not done yet.
+            - name: LIVE_HEARTBEAT_MAX_STALENESS_SECONDS
+              value: "180"
+            - name: BACKFILL_DB_PATH
+              value: /data/backfill_coverage/market_data.sqlite3
+            - name: LOG_LEVEL
+              value: INFO
+            # Full "standard" backfill group minus BTC/USD and ETH/USD:
+            # live ingestion only supports Alpaca's equities feed
+            # (StockDataStream/StockHistoricalDataClient) -- it has no
+            # crypto stream wired up, so those two still have no live
+            # coverage after the backfill and need a separate fix.
+            # NOTE: Alpaca's free-tier IEX websocket allows 30 subscription
+            # SLOTS per connection (error 405 "symbol limit exceeded") and one
+            # connection per account (error 406). Each symbol costs one slot
+            # per channel, except trades, which cost 3 (Alpaca's server adds
+            # corrections + cancelErrors; alpaca-py 0.45.0 doesn't send them).
+            # trades+quotes+bars therefore fit only 6 symbols (found
+            # 2026-12-15). Since 2026-12-21 the websocket carries 1Min bars
+            # only, for 30 symbols: complete bars ~1s after each minute closes
+            # (the REST poller misses 25-90 of 390 a day). Trades and quotes
+            # for every symbol still come from the 10s REST snapshot poll.
+            # Settings.ws_symbol_cap enforces the slot budget whatever these
+            # values say. The first 30 symbols below stream; order matters.
+            - name: ALPACA_SUBSCRIPTIONS
+              value: bars
+            - name: ALPACA_WS_MAX_SYMBOLS
+              value: "30"
+            - name: ALPACA_SYMBOLS
+              value: SPY,QQQ,IWM,DIA,TLT,XLB,XLC,XLE,XLF,XLI,XLK,XLP,XLRE,XLU,XLV,XLY,AAPL,MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,JPM,LLY,V,XOM,UNH,COST,ABBV,ABT,ADBE,ADI,AMAT,AMD,AMGN,AMT,APD,BA,BAC,BIL,BKNG,BLK,C,CAT,CHTR,CL,CMCSA,COP,CRM,CVX,DBC,DE,DIS,DUK,EA,EEM,EFA,EOG,F,FCX,FDX,GE,GILD,GIS,GLD,GM,GS,HAL,HD,HON,HYG,IBM,IEF,INTC,JNJ,KHC,KLAC,KMB,KO,LIN,LMT,LOW,LQD,LRCX,MA,MCD,MCHP,MDLZ,MPC,MRK,MRVL,MS,MU,NEE,NEM,NFLX,NKE,NUE,ON,ORCL,OXY,PEP,PFE,PG,PLD,PSX,QCOM,RTX,SBUX,SCHW,SHY,SLB,SLV,SMH,SO,T,TMO,TMUS,TXN,UNP,UPS,USO,UUP,VLO,VZ,WFC,WMT,WTI
+            # Bounded queue: caps memory if the database is slow or
+            # unreachable rather than growing until the pod is OOM-killed.
+            - name: ALPACA_QUEUE_MAX_SIZE
+              value: "10000"
+            - name: ALPACA_MAX_CONCURRENT_REQUESTS
+              value: "4"
+            - name: ALPACA_REST_RATE_LIMIT_PER_MINUTE
+              value: "200"
+          envFrom:
+            - secretRef:
+                name: alpaca-credentials
+            - secretRef:
+                name: market-data-db-client
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 600m
+              memory: 768Mi
+          # The heartbeat file is rewritten every flush tick; a stale file
+          # means the async loop has wedged even though the process is alive.
+          startupProbe:
+            exec:
+              command: [python, -m, ingestion_runtime.healthcheck]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: [python, -m, ingestion_runtime.healthcheck]
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+        # Snapshots the coverage store to Object Storage so checkpoints
+        # outlive the pod. Shares the emptyDir with the main container.
+        - name: checkpoint-snapshot
+          image: __TOOLBOX_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: [/bin/sh, /scripts/snapshot-checkpoints.sh]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OCI_CLI_AUTH
+              value: instance_principal
+            - name: BACKUP_BUCKET
+              value: algot-backups
+            - name: OCI_NAMESPACE
+              value: __OCI_NAMESPACE__
+            - name: CHECKPOINT_DIR
+              value: /data/backfill_coverage
+            - name: SNAPSHOT_INTERVAL_SECONDS
+              value: "300"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # Bursty by nature: idle between ticks, then a short OCI CLI start-up
+          # that wants most of a core. Measured at the old 200m limit the
+          # sidecar was throttled on 98.4% of scheduling periods (3523s
+          # throttled for 896s of CPU used), which stretched each upload out
+          # to tens of seconds and left checkpoints staler than the 300s
+          # interval implies. The request stays small because the steady state
+          # really is idle; the limit is what the burst needs.
+          resources:
+            requests:
+              cpu: 25m
+              memory: 96Mi
+            limits:
+              cpu: 600m
+              memory: 256Mi
+          volumeMounts:
+            - name: checkpoints
+              mountPath: /data
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: checkpoints
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: scripts
+          configMap:
+            name: checkpoint-scripts
+            defaultMode: 0555

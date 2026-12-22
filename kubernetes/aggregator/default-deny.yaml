@@ -1,0 +1,6 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: algot-core-default-deny, namespace: algot-core}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]

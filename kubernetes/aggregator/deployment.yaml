@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: algot-signal-aggregator, namespace: algot-core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: algot-signal-aggregator}
+  template:
+    metadata:
+      labels: {app: algot-signal-aggregator}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets: [{name: ocir-pull}]
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: aggregator
+          image: __AGGREGATOR_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports: [{containerPort: 8080, name: http}]
+          env:
+            - {name: AGGREGATOR_DB_PATH, value: /data/aggregator.sqlite3}
+            - {name: MARKET_DATA_DB_URL, value: "http://market-data-db-unified.algot-data.svc.cluster.local:8001"}
+            # Event-driven rebalance trigger (added 2026-12-15): the worker
+            # thread calls Portfolio Manager's POST /v1/rebalances
+            # (reason=signal) shortly after a new signal arrives, coalescing
+            # bursts and rate-limited by AGGREGATOR_REBALANCE_COOLDOWN_SECONDS
+            # (default 30s, was 300s before 2026-12-21) -- see signal_aggregator/worker.py's
+            # maybe_trigger_rebalance. The daily algot-portfolio-scheduled-
+            # rebalance CronJob (reason=scheduled) stays as a fallback.
+            - {name: PORTFOLIO_MANAGER_URL, value: "http://algot-portfolio-manager.algot-core.svc.cluster.local:8080"}
+            # AGGREGATOR_TRADING_MODE has no other accepted value (config.py's
+            # Settings.from_env fails closed otherwise) -- there is no live
+            # mode anywhere in this system yet; Execution_Engine/config.py
+            # enforces the same thing independently on its own side. With
+            # trading_mode=paper, bootstrap_mode lets a strategy with no
+            # verified track record trade on its own self-reported edge/
+            # confidence until it accumulates min_samples matured outcomes,
+            # so paper trading can actually produce trades instead of every
+            # brand-new strategy's signals being rejected forever for lack
+            # of history it can only earn by first being allowed to trade.
+            - {name: AGGREGATOR_TRADING_MODE, value: paper}
+            - {name: AGGREGATOR_BOOTSTRAP_MODE, value: "true"}
+            - name: AGGREGATOR_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-aggregator-keys, key: aggregator-api-key}}
+            - name: MARKET_DATA_DB_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-aggregator-keys, key: database-api-key}}
+            - name: PORTFOLIO_MANAGER_API_KEY
+              valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: portfolio-api-key}}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: state, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+          readinessProbe: {httpGet: {path: /health/ready, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /health/live, port: http}, periodSeconds: 30}
+      volumes:
+        - name: state
+          persistentVolumeClaim: {claimName: algot-signal-aggregator-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
