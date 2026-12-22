@@ -176,3 +176,4 @@ kubeconfig-*
 *.kubeconfig
 # Rendered manifests containing real secret values.
 kubernetes/**/*.rendered.yaml
+/research_notes/

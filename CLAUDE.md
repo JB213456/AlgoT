@@ -4,6 +4,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository shape
 
+> **The OCI deployment was torn down on 2026-12-22 at the user's request.**
+> All AlgoT namespaces, the OKE cluster and nodes, every block volume
+> (including the 80GB market-data DB, deleted with **no backup**), the
+> container registry, both buckets, the network, security groups and IAM
+> policies are deleted. `terraform destroy` left an empty state. The vault
+> `algot-vault` and its 19 secrets are pending deletion; the secrets go on
+> 2026-12-23 and the vault on 2027-01-21. Everything below that describes a
+> running cluster, live Deployments, paper trading or DB contents is
+> **historical**. A rebuild starts from `infrastructure/terraform` and empty
+> data; the `prevent_destroy` guards are still in the code. The strategy
+> repo is on GitHub (private) at `JB213456/Strategies`, including the
+> 2026-12-21/22 intraday/HFT search (`research/`). None of ~550 tested
+> variants passed the bar.
+
 This is a monorepo for a trading platform ("AlgoT") deployed to a small OCI
 (Oracle Cloud) free-tier Kubernetes cluster. Only a few parts have real
 source today:
