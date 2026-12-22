@@ -17,6 +17,10 @@ class Settings:
     feature_api_key: str = ""
     risk_url: str = ""
     risk_api_key: str = ""
+    execution_url: str = ""
+    execution_api_key: str = ""
+    execution_style: str = "limit"  # or "marketable_limit" (Execution Engine checks the NBBO first)
+    outbox_interval_seconds: float = 5.0  # risk + execution outbox cycle
     min_cash_fraction: float = 0.10
     max_symbol_weight: float = 0.05
     max_strategy_weight: float = 0.25
@@ -42,6 +46,11 @@ class Settings:
     allow_hedging: bool = False
     rebalance_interval_hours: int = 24
     rebalance_threshold: float = 0.005
+    # Paper experiments that haven't passed the research bar (comma list of
+    # strategy names); each is held to experimental_strategy_weight instead
+    # of max_strategy_weight.
+    experimental_strategies: str = ""
+    experimental_strategy_weight: float = 0.05
     # Fail-closed, mirrors Execution_Engine's own config.py and Signal
     # Aggregator's bootstrap_mode gate: only "paper" is accepted. Lets
     # optimise() trust an opportunity's bootstrap=True contributions (edge
@@ -64,6 +73,8 @@ class Settings:
                 "feature_api_key",
                 "risk_url",
                 "risk_api_key",
+                "execution_url",
+                "execution_api_key",
             ):
                 key = {
                     "aggregator_url": "AGGREGATOR_URL",
@@ -74,6 +85,8 @@ class Settings:
                     "feature_api_key": "FEATURE_API_KEY",
                     "risk_url": "RISK_URL",
                     "risk_api_key": "RISK_API_KEY",
+                    "execution_url": "EXECUTION_URL",
+                    "execution_api_key": "EXECUTION_API_KEY",
                 }[field.name]
             raw = os.getenv(key)
             if raw is None:
@@ -94,6 +107,12 @@ class Settings:
             )
         return cls(**values)
 
+    def strategy_cap(self, name: str) -> float:
+        experimental = {s.strip() for s in self.experimental_strategies.split(",") if s.strip()}
+        if name in experimental:
+            return min(self.max_strategy_weight, self.experimental_strategy_weight)
+        return self.max_strategy_weight
+
     def validate(self):
         for field in self.__dataclass_fields__.values():
             value = getattr(self, field.name)
@@ -112,6 +131,7 @@ class Settings:
             "max_factor_exposure",
             "max_hedge_weight",
             "rebalance_threshold",
+            "experimental_strategy_weight",
         ):
             value = getattr(self, name)
             if not 0 < value <= 1:
@@ -129,6 +149,8 @@ class Settings:
             raise ValueError(
                 "trade size, risk aversion and target volatility must be positive"
             )
+        if self.execution_style not in ("limit", "marketable_limit") or self.outbox_interval_seconds <= 0:
+            raise ValueError("execution_style must be limit or marketable_limit; outbox interval must be positive")
         if self.rebalance_interval_hours < 1 or self.max_data_age_days < 1:
             raise ValueError("invalid rebalance interval or data age")
         if self.min_history < 30 or self.max_symbols < 1 or self.min_trade_usd <= 0:

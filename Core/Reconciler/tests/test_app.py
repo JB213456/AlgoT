@@ -15,6 +15,9 @@ class FakeAlpaca:
     def open_orders(self):
         return [{"id": "order-1"}]
 
+    def nbbo_spreads(self, symbols):
+        return {}
+
 
 class FakeMarket:
     def reference(self, symbols):
@@ -130,3 +133,43 @@ def test_run_cycle_second_call_preserves_strategy_tag_round_trip():
     second_reconcile = portfolio.calls[1]
     assert second_reconcile["positions"][0]["strategy"] == "QualityCompound"
     assert risk.states[1]["portfolio_account_version"] == 2
+
+
+def test_run_cycle_prefers_the_sip_nbbo_spread_and_falls_back_to_iex():
+    import httpx
+
+    class NbboAlpaca(FakeAlpaca):
+        def nbbo_spreads(self, symbols):
+            return {"AAPL": 0.0001}
+
+    risk = FakeRisk()
+    run_cycle(NbboAlpaca(), FakeMarket(), FakePortfolio(), risk, State(), aggregator=FakeAggregator())
+    spreads = {i["symbol"]: i["spread_fraction"] for i in risk.states[0]["instruments"]}
+    assert spreads == {"AAPL": 0.0001, "MSFT": 0.001, "GOOGL": 0.001}
+
+    class DownAlpaca(FakeAlpaca):
+        def nbbo_spreads(self, symbols):
+            raise httpx.HTTPError("data API down")
+
+    risk = FakeRisk()
+    run_cycle(DownAlpaca(), FakeMarket(), FakePortfolio(), risk, State())
+    assert risk.states[0]["instruments"][0]["spread_fraction"] == 0.001
+
+
+def test_nbbo_spreads_reads_delayed_sip_and_skips_one_sided_quotes():
+    import httpx
+    from types import SimpleNamespace
+    from reconciler.alpaca import Alpaca
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url)
+        return httpx.Response(200, json={"quotes": {"AAPL": {"bp": 99.99, "ap": 100.01}, "XYZ": {"bp": 0, "ap": 5.0}}})
+
+    settings = SimpleNamespace(alpaca_url="https://paper-api.example", alpaca_key="k", alpaca_secret="s")
+    alpaca = Alpaca(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    spreads = alpaca.nbbo_spreads(["AAPL", "XYZ"])
+    assert list(spreads) == ["AAPL"] and abs(spreads["AAPL"] - 0.0002) < 1e-9
+    assert seen[0].host == "data.alpaca.markets" and seen[0].params["feed"] == "delayed_sip"
+    assert alpaca.nbbo_spreads([]) == {}

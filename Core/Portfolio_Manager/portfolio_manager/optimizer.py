@@ -356,14 +356,14 @@ def optimise(
                 ),
             }
         )
-    for entries in strategies.values():
+    for name, entries in strategies.items():
         ix = np.array([i for i, _ in entries])
         fractions = np.array([f for _, f in entries])
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda w, ix=ix, fractions=fractions: (
-                    settings.max_strategy_weight - np.sum(np.abs(w[ix]) * fractions)
+                "fun": lambda w, ix=ix, fractions=fractions, cap=settings.strategy_cap(name): (
+                    cap - np.sum(np.abs(w[ix]) * fractions)
                 ),
             }
         )
@@ -394,7 +394,7 @@ def optimise(
     edge_total = sum(strategy_edge.values())
     strategy_budgets = (
         {
-            s: min(settings.max_strategy_weight, investible * value / edge_total)
+            s: min(settings.strategy_cap(s), investible * value / edge_total)
             for s, value in strategy_edge.items()
         }
         if edge_total > 0

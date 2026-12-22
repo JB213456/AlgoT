@@ -23,6 +23,13 @@ VALID_SUBSCRIPTIONS = {
 
 VALID_FEEDS = {"iex", "sip", "delayed_sip", "otc", "boats", "overnight"}
 
+# Alpaca's free IEX websocket allows 30 subscription slots per connection
+# (error 405 above that). A symbol costs one slot per channel, except trades,
+# which cost 3: Alpaca's server adds corrections and cancelErrors to every
+# trades subscription (alpaca-py 0.45.0 does not send them itself).
+FREE_TIER_WS_SLOTS = 30
+SLOTS_PER_SYMBOL = {"trades": 3}
+
 
 class ConfigError(ValueError):
     """Raised when the engine is misconfigured."""
@@ -87,6 +94,14 @@ class Settings:
             raise ConfigError("ALPACA_REST_POLL_INTERVAL_SECONDS must be >= 0")
         if self.queue_max_size <= 0:
             raise ConfigError("ALPACA_QUEUE_MAX_SIZE must be positive")
+
+    @property
+    def ws_symbol_cap(self) -> int:
+        """Symbols the websocket can carry: ALPACA_WS_MAX_SYMBOLS, but never
+        more than the free tier's slots allow for the configured channels
+        (bars only: 30; trades only: 10; trades+quotes+bars: 6)."""
+        slots = sum(SLOTS_PER_SYMBOL.get(s, 1) for s in self.subscriptions)
+        return min(self.ws_max_symbols, FREE_TIER_WS_SLOTS // slots)
 
     @property
     def rest_polling_enabled(self) -> bool:

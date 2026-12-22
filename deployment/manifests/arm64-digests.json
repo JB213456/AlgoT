@@ -1,12 +1,12 @@
 {
   "database": "lhr.ocir.io/lrkpmg9jl1yz/algot-database@sha256:70a5733819a8b9eb7500a43c689b94856d4251c3630ca202cb3e9c3b717c9814",
   "database-postgres": "lhr.ocir.io/lrkpmg9jl1yz/algot-database-postgres@sha256:55439d7ed88bcdff2f5b33d40f51ed2058f649eefbc933f65192c35e38b2a77a",
-  "execution-engine": "lhr.ocir.io/lrkpmg9jl1yz/algot-execution-engine@sha256:84ab2d1f3489cf20f4dc03fe13d3d5dfdcd94875026fd29e8c7e09ee8e3dbfaa",
+  "execution-engine": "lhr.ocir.io/lrkpmg9jl1yz/algot-execution-engine@sha256:681eb4c12e89a591599bc9c7e99b332a82806a6652d6d9189a1ab977655cd269",
   "feature-engineering": "lhr.ocir.io/lrkpmg9jl1yz/algot-feature-engineering@sha256:a87d7f468d5f57871e4ca6eaaeac8467b5e2ae1b3d7511e29d6912c007f7e43d",
-  "ingestion": "lhr.ocir.io/lrkpmg9jl1yz/algot-ingestion@sha256:f0782fbfa2a52e4ecbc36762f739ce45ce27be14728f87e6226656b37a9693bd",
-  "portfolio-manager": "lhr.ocir.io/lrkpmg9jl1yz/algot-portfolio-manager@sha256:348b81943952ee0300539241dda1f06ddcbd6ed394d5765c3d906b235e3b6020",
-  "reconciler": "lhr.ocir.io/lrkpmg9jl1yz/algot-reconciler@sha256:299c328d9015317eea9d4921964a7429bf4072eead1d6f8d15ad3b16db07e0db",
+  "ingestion": "lhr.ocir.io/lrkpmg9jl1yz/algot-ingestion@sha256:931e1ff433355f9fd432b194c30ef3726343743e0ebd0a52f4b011197a8aec31",
+  "portfolio-manager": "lhr.ocir.io/lrkpmg9jl1yz/algot-portfolio-manager@sha256:c62d75920e1bbb590b9768a00f10e98fa195253e7a8f4b667b4ecedadb553a47",
+  "reconciler": "lhr.ocir.io/lrkpmg9jl1yz/algot-reconciler@sha256:a3d9d372e5ef4fd50e93c18294c7beb0245ab92edff59bc12214bd2784332f28",
   "risk-management": "lhr.ocir.io/lrkpmg9jl1yz/algot-risk-management@sha256:e6d61dbac2a0ce08f3da2add364f57fcfe584d4b1644394a450a2809920f7d1c",
-  "signal-aggregator": "lhr.ocir.io/lrkpmg9jl1yz/algot-signal-aggregator@sha256:74133d8c79814f72cf5bef9977f2082a7fe7ae78adb11b632dd987b36f61cb52",
+  "signal-aggregator": "lhr.ocir.io/lrkpmg9jl1yz/algot-signal-aggregator@sha256:5b800b8247e00e0f3436accce4d8496b1500e937c4b5e73011c0a1d975cf95d6",
   "toolbox": "lhr.ocir.io/lrkpmg9jl1yz/algot-toolbox@sha256:ef512599dae42ee1a7a27054b5fb5da80ae7ea4ddfe48e537cf83ca445508823"
 }

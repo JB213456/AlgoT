@@ -141,3 +141,57 @@ def test_maybe_trigger_rebalance_does_not_mark_triggered_on_http_error():
         maybe_trigger_rebalance(store, FailingPortfolio(), 300, now)
         assert store.rebalance_triggered_at() is None
         store.close()
+
+
+def _intraday_signal(emitted, horizon_days=0.05):
+    from signal_aggregator.contracts import LegacySignal
+    return LegacySignal(as_of=emitted.date().isoformat(), symbol='SPY', strategy='CatalystDrift', action='buy',
+                        emitted_at=emitted, confidence=0.6, horizon_days=horizon_days).to_v1()
+
+
+def test_fractional_horizon_expires_the_same_day_and_integral_ids_are_unchanged():
+    emitted = datetime(2026, 12, 1, 15, tzinfo=timezone.utc)
+    signal = _intraday_signal(emitted)
+    assert signal.expires_at == emitted + timedelta(minutes=72)
+    # Whole-day horizons still serialize as integers, so existing signal IDs don't change.
+    assert isinstance(_intraday_signal(emitted, horizon_days=1).horizon_days, int)
+
+
+def test_intraday_outcome_uses_minute_bars_over_the_holding_window():
+    from signal_aggregator.worker import observe_signal
+    emitted = datetime(2026, 12, 1, 15, 0, 30, tzinfo=timezone.utc)
+    signal = _intraday_signal(emitted)
+    bars = [{'timestamp': (datetime(2026, 12, 1, 15, tzinfo=timezone.utc) + timedelta(minutes=m)).isoformat(),
+             'timeframe': '1Min', 'open': 100 + m, 'close': 100.5 + m} for m in range(0, 120)]
+
+    class Reader:
+        def rows(self, dataset, symbol, start, end, now, timeframe='1Day'):
+            assert timeframe == '1Min'
+            return [b for b in bars if start <= datetime.fromisoformat(b['timestamp']) <= end]
+
+    assert observe_signal(signal, Reader(), signal.expires_at) is None  # last bar not complete yet
+    outcome = observe_signal(signal, Reader(), signal.expires_at + timedelta(minutes=2))
+    # entry: open of the 15:01 bar (101); exit: close of the 16:11 bar, the last to finish by 16:12:30 (171.5)
+    assert abs(outcome.realized_return - (171.5 / 101 - 1)) < 1e-12
+
+
+def test_a_signal_expiry_triggers_a_rebalance():
+    now = datetime(2026, 12, 1, 15, tzinfo=timezone.utc)
+    with TemporaryDirectory() as directory:
+        store = Store(f'{directory}/state.db')
+        signal = _intraday_signal(now)
+        store.add(signal)
+        store.mark_signal_arrived(now)
+
+        class Portfolio:
+            calls = []
+
+            def rebalance(self, when):
+                self.calls.append(when)
+                return {'status': 'proposed'}
+
+        maybe_trigger_rebalance(store, Portfolio(), 30, now)
+        expiry = signal.expires_at + timedelta(seconds=1)
+        maybe_trigger_rebalance(store, Portfolio(), 30, expiry)
+        assert Portfolio.calls == [now, expiry]
+        store.close()

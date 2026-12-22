@@ -41,6 +41,9 @@ class Store:
           proposal_id TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS no_trade_decisions (request_id TEXT PRIMARY KEY,
           request TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS execution_submissions (client_id TEXT PRIMARY KEY,
+          proposal_id TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
+          execution_state TEXT, last_error TEXT, updated_at TEXT NOT NULL);
         """)
 
     @contextmanager
@@ -310,6 +313,42 @@ class Store:
                 (limit,),
             ).fetchall()
             return [self._proposal(r) for r in rows]
+
+    def unsubmitted_orders(self, max_attempts=20):
+        """Orders of approved, unexpired proposals not yet accepted by the
+        Execution Engine (and not given up on after max_attempts failures)."""
+        self.expire_proposals()
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT proposal_id,payload FROM proposals WHERE status='approved' ORDER BY created_at"
+            ).fetchall()
+            done = {
+                r["client_id"]: r
+                for r in self.db.execute("SELECT client_id,status,attempts FROM execution_submissions")
+            }
+        out = []
+        for row in rows:
+            for order in json.loads(row["payload"])["orders"]:
+                prior = done.get(order["idempotency_id"])
+                if prior and (prior["status"] == "accepted" or prior["attempts"] >= max_attempts):
+                    continue
+                out.append({"proposal_id": row["proposal_id"], "client_id": order["idempotency_id"]})
+        return out
+
+    def record_submission(self, client_id, proposal_id, status, state=None, error=None):
+        with self.transaction():
+            self.db.execute(
+                """INSERT INTO execution_submissions(client_id,proposal_id,status,attempts,execution_state,last_error,updated_at)
+                VALUES (?,?,?,1,?,?,?) ON CONFLICT(client_id) DO UPDATE SET status=excluded.status,
+                attempts=attempts+1, execution_state=excluded.execution_state, last_error=excluded.last_error,
+                updated_at=excluded.updated_at""",
+                (client_id, proposal_id, status, state, error, datetime.now(timezone.utc).isoformat()),
+            )
+
+    def submission(self, client_id):
+        with self.lock:
+            row = self.db.execute("SELECT * FROM execution_submissions WHERE client_id=?", (client_id,)).fetchone()
+            return dict(row) if row else None
 
     def record_risk(self, proposal_id, status, error=None, risk_response=None):
         if status not in ("approved", "rejected", "pending_risk"):

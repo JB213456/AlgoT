@@ -229,3 +229,17 @@ async def test_close_marks_stopped_even_if_stream_stop_raises():
     await client.close()  # must not raise
 
     assert health.state == ConnectionState.STOPPED
+
+
+@pytest.mark.parametrize("subs, expected", [
+    ({"bars"}, 30),                       # 1 slot per symbol
+    ({"trades"}, 10),                     # trades cost 3: Alpaca adds corrections + cancelErrors
+    ({"trades", "quotes", "bars"}, 6),    # 5 slots per symbol
+])
+def test_websocket_cap_follows_the_free_tier_slot_budget(subs, expected):
+    symbols = tuple(f"SYM{i}" for i in range(40))
+    settings = _settings(symbols=symbols, subscriptions=frozenset(subs), ws_max_symbols=30)
+    assert settings.ws_symbol_cap == expected
+    client = _client(settings, ConnectionHealth(name="ws"))
+    channel = sorted(subs)[0]
+    assert len(client._stream.subscribed[channel][1]) == expected

@@ -29,7 +29,7 @@ spec:
             # thread calls Portfolio Manager's POST /v1/rebalances
             # (reason=signal) shortly after a new signal arrives, coalescing
             # bursts and rate-limited by AGGREGATOR_REBALANCE_COOLDOWN_SECONDS
-            # (default 300s) -- see signal_aggregator/worker.py's
+            # (default 30s, was 300s before 2026-12-21) -- see signal_aggregator/worker.py's
             # maybe_trigger_rebalance. The daily algot-portfolio-scheduled-
             # rebalance CronJob (reason=scheduled) stays as a fallback.
             - {name: PORTFOLIO_MANAGER_URL, value: "http://algot-portfolio-manager.algot-core.svc.cluster.local:8080"}

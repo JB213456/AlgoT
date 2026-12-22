@@ -15,7 +15,12 @@ class Settings:
     signal_dir: str = ''
     market_data_url: str = ''
     market_data_api_key: str = ''
-    worker_interval_seconds: float = 60
+    # How often the worker checks for new/expired signals to trigger a
+    # rebalance (local SQLite only, cheap).
+    worker_interval_seconds: float = 10
+    # Market-context and outcome reads hit the shared DB (~one read per
+    # pending signal and active symbol), so they keep their own slower clock.
+    observation_interval_seconds: float = 60
     portfolio_manager_url: str = ''
     portfolio_manager_api_key: str = ''
     # Minimum gap between signal-driven rebalance triggers (see worker.py's
@@ -23,7 +28,7 @@ class Settings:
     # worker_interval_seconds, so this is a *floor* on top of that, not a
     # separate clock -- it protects the optimizer/DB from being triggered on
     # every single signal once higher-frequency strategies land.
-    rebalance_cooldown_seconds: float = 300
+    rebalance_cooldown_seconds: float = 30
     # Mirrors Execution_Engine/config.py's fail-closed EXECUTION_MODE check:
     # this service has no live-trading capability either, and 'paper' is the
     # only value accepted below -- a deliberate, auditable statement of that,
@@ -62,7 +67,8 @@ class Settings:
                    signal_dir=os.getenv('AGGREGATOR_SIGNAL_DIR', ''),
                    market_data_url=os.getenv('MARKET_DATA_DB_URL', ''),
                    market_data_api_key=os.getenv('MARKET_DATA_DB_API_KEY', ''),
-                   worker_interval_seconds=float(os.getenv('AGGREGATOR_WORKER_INTERVAL_SECONDS', '60')),
+                   worker_interval_seconds=float(os.getenv('AGGREGATOR_WORKER_INTERVAL_SECONDS', '10')),
+                   observation_interval_seconds=float(os.getenv('AGGREGATOR_OBSERVATION_INTERVAL_SECONDS', '60')),
                    portfolio_manager_url=os.getenv('PORTFOLIO_MANAGER_URL', ''),
                    portfolio_manager_api_key=os.getenv('PORTFOLIO_MANAGER_API_KEY', ''),
-                   rebalance_cooldown_seconds=float(os.getenv('AGGREGATOR_REBALANCE_COOLDOWN_SECONDS', '300')))
+                   rebalance_cooldown_seconds=float(os.getenv('AGGREGATOR_REBALANCE_COOLDOWN_SECONDS', '30')))

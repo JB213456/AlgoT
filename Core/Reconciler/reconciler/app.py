@@ -57,6 +57,12 @@ def run_cycle(alpaca, market, portfolio, risk, state, aggregator=None):
     held_symbols = sorted({p["symbol"] for p in tagged})
     symbols = sorted(set(held_symbols) | opportunity_symbols)
 
+    try:
+        nbbo = alpaca.nbbo_spreads(symbols)
+    except httpx.HTTPError as exc:
+        log.warning("delayed SIP quotes unavailable, using the IEX quotes table for spreads: %s", exc)
+        nbbo = {}
+
     def _build(symbols):
         instruments = []
         if symbols:
@@ -71,7 +77,7 @@ def run_cycle(alpaca, market, portfolio, risk, state, aggregator=None):
                     asset_class=reference[symbol],
                     sector=symbol,  # shortcut: no sector data source exists; see README.
                     volume=beta_volume[symbol]["volume"],
-                    spread_fraction=market.spread_fraction(symbol, as_of),
+                    spread_fraction=nbbo[symbol] if symbol in nbbo else market.spread_fraction(symbol, as_of),
                     beta=beta_volume[symbol]["beta"],
                     returns=returns_prices[symbol]["returns"],
                 ))

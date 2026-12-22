@@ -120,24 +120,24 @@ spec:
             # (StockDataStream/StockHistoricalDataClient) -- it has no
             # crypto stream wired up, so those two still have no live
             # coverage after the backfill and need a separate fix.
-            # NOTE: this list is longer than Alpaca's free-tier IEX
-            # websocket cap of 30 total subscription SLOTS per connection
-            # (error 405 "symbol limit exceeded"), and its
-            # 1-connection-per-account cap (error 406) rules out sharding
-            # across sockets. The slot cap is not 30 symbols: alpaca-py
-            # subscribes 5 channels per symbol (trades/quotes/bars plus two
-            # it silently adds, corrections/cancelErrors), so the real
-            # ceiling is 30 / 5 = 6 symbols -- confirmed empirically
-            # 2026-12-15 after every connection attempt failed with the old
-            # ALPACA_WS_MAX_SYMBOLS default of 30 (150 slots requested).
-            # live_ingestion only subscribes the first ALPACA_WS_MAX_SYMBOLS
-            # over the websocket; the rest are still covered, just via the
-            # REST poller's interval instead of real time. Order matters
-            # here.
+            # NOTE: Alpaca's free-tier IEX websocket allows 30 subscription
+            # SLOTS per connection (error 405 "symbol limit exceeded") and one
+            # connection per account (error 406). Each symbol costs one slot
+            # per channel, except trades, which cost 3 (Alpaca's server adds
+            # corrections + cancelErrors; alpaca-py 0.45.0 doesn't send them).
+            # trades+quotes+bars therefore fit only 6 symbols (found
+            # 2026-12-15). Since 2026-12-21 the websocket carries 1Min bars
+            # only, for 30 symbols: complete bars ~1s after each minute closes
+            # (the REST poller misses 25-90 of 390 a day). Trades and quotes
+            # for every symbol still come from the 10s REST snapshot poll.
+            # Settings.ws_symbol_cap enforces the slot budget whatever these
+            # values say. The first 30 symbols below stream; order matters.
+            - name: ALPACA_SUBSCRIPTIONS
+              value: bars
             - name: ALPACA_WS_MAX_SYMBOLS
-              value: "6"
+              value: "30"
             - name: ALPACA_SYMBOLS
-              value: AAPL,ABBV,ABT,ADBE,ADI,AMAT,AMD,AMGN,AMT,AMZN,APD,AVGO,BA,BAC,BIL,BKNG,BLK,C,CAT,CHTR,CL,CMCSA,COP,COST,CRM,CVX,DBC,DE,DIA,DIS,DUK,EA,EEM,EFA,EOG,F,FCX,FDX,GE,GILD,GIS,GLD,GM,GOOGL,GS,HAL,HD,HON,HYG,IBM,IEF,INTC,IWM,JNJ,JPM,KHC,KLAC,KMB,KO,LIN,LLY,LMT,LOW,LQD,LRCX,MA,MCD,MCHP,MDLZ,META,MPC,MRK,MRVL,MS,MSFT,MU,NEE,NEM,NFLX,NKE,NUE,NVDA,ON,ORCL,OXY,PEP,PFE,PG,PLD,PSX,QCOM,QQQ,RTX,SBUX,SCHW,SHY,SLB,SLV,SMH,SO,SPY,T,TLT,TMO,TMUS,TSLA,TXN,UNH,UNP,UPS,USO,UUP,V,VLO,VZ,WFC,WMT,WTI,XLB,XLC,XLE,XLF,XLI,XLK,XLP,XLRE,XLU,XLV,XLY,XOM
+              value: SPY,QQQ,IWM,DIA,TLT,XLB,XLC,XLE,XLF,XLI,XLK,XLP,XLRE,XLU,XLV,XLY,AAPL,MSFT,NVDA,AMZN,GOOGL,META,AVGO,TSLA,JPM,LLY,V,XOM,UNH,COST,ABBV,ABT,ADBE,ADI,AMAT,AMD,AMGN,AMT,APD,BA,BAC,BIL,BKNG,BLK,C,CAT,CHTR,CL,CMCSA,COP,CRM,CVX,DBC,DE,DIS,DUK,EA,EEM,EFA,EOG,F,FCX,FDX,GE,GILD,GIS,GLD,GM,GS,HAL,HD,HON,HYG,IBM,IEF,INTC,JNJ,KHC,KLAC,KMB,KO,LIN,LMT,LOW,LQD,LRCX,MA,MCD,MCHP,MDLZ,MPC,MRK,MRVL,MS,MU,NEE,NEM,NFLX,NKE,NUE,ON,ORCL,OXY,PEP,PFE,PG,PLD,PSX,QCOM,RTX,SBUX,SCHW,SHY,SLB,SLV,SMH,SO,T,TMO,TMUS,TXN,UNP,UPS,USO,UUP,VLO,VZ,WFC,WMT,WTI
             # Bounded queue: caps memory if the database is slow or
             # unreachable rather than growing until the pod is OOM-killed.
             - name: ALPACA_QUEUE_MAX_SIZE

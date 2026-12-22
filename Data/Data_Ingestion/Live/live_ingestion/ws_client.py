@@ -46,8 +46,8 @@ class AlpacaWebSocketClient:
             data_timeout=settings.ws_data_timeout,
         )
         all_symbols = list(settings.symbols)
-        symbols = all_symbols[: settings.ws_max_symbols]
-        overflow = all_symbols[settings.ws_max_symbols :]
+        symbols = all_symbols[: settings.ws_symbol_cap]
+        overflow = all_symbols[settings.ws_symbol_cap :]
         if overflow:
             logger.warning(
                 "%d of %d configured symbols exceed the websocket's %d-symbol "
@@ -55,7 +55,7 @@ class AlpacaWebSocketClient:
                 "still covers them): %s",
                 len(overflow),
                 len(all_symbols),
-                settings.ws_max_symbols,
+                settings.ws_symbol_cap,
                 ",".join(overflow),
             )
         subs = settings.subscriptions

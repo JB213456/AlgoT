@@ -39,6 +39,10 @@ spec:
             - {name: MARKET_DATA_DB_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: database-api-key}}}
             - {name: FEATURE_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: feature-api-key}}}
             - {name: RISK_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: risk-api-key}}}
+            # Approved orders are POSTed to the Execution Engine (added 2026-12-21;
+            # before this nothing submitted them, so no order was ever placed).
+            - {name: EXECUTION_URL, value: "http://algot-execution-engine.algot-core.svc.cluster.local:8080"}
+            - {name: EXECUTION_API_KEY, valueFrom: {secretKeyRef: {name: algot-portfolio-keys, key: execution-api-key}}}
           resources:
             requests: {cpu: 200m, memory: 256Mi}
             limits: {cpu: 1000m, memory: 1Gi}

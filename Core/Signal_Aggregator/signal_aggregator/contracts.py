@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 STRATEGIES = frozenset({
     'CatalystDrift', 'MomentumResidual', 'LiquidityReversion', 'QualityCompound', 'AdaptiveTrend',
     'LowVolBAB', 'HighLow52W', 'Accruals', 'MacroYieldCurve', 'CorporateActionDrift', 'SectorReversion',
-    'OrderFlowImbalance', 'RateShock',  # added 2026-12-21 with their *-live paper Deployments
 })
 SYMBOL = re.compile(r'^[A-Z][A-Z0-9.\-]{0,15}$')
 
@@ -27,7 +26,8 @@ class SignalV1(BaseModel):
     action: Literal['buy', 'sell', 'hold', 'exit']
     emitted_at: datetime
     expires_at: datetime
-    horizon_days: int = Field(gt=0, le=365)
+    # Fractional horizons are same-day signals (e.g. 0.05 days is about 72 minutes).
+    horizon_days: int | float = Field(gt=0, le=365)
     confidence: float = Field(ge=0, le=1)
     expected_return: float | None = None
     risk: float | None = Field(default=None, ge=0)
@@ -71,7 +71,7 @@ class LegacySignal(BaseModel):
     risk: float | None = None
     estimated_cost: float | None = None
     liquidity_usd: float | None = Field(default=None, gt=0)
-    horizon_days: int
+    horizon_days: int | float = Field(gt=0, le=365)
     rationale: str = ''
     metadata: dict = Field(default_factory=dict)
 

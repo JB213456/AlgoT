@@ -120,6 +120,11 @@ class Store:
     def mark_signal_arrived(self, when):
         self.db.execute("INSERT INTO worker_state VALUES ('signal_arrived_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (int(when.timestamp()),))
 
+    def latest_expiry(self, now):
+        """Unix time of the most recent signal expiry at or before now."""
+        row = self.db.execute("SELECT MAX(expires_at) FROM signals WHERE expires_at<=?", (now.isoformat(),)).fetchone()
+        return int(datetime.fromisoformat(row[0]).timestamp()) if row and row[0] else None
+
     def rebalance_triggered_at(self):
         row = self.db.execute("SELECT value FROM worker_state WHERE key='rebalance_triggered_at'").fetchone()
         return row['value'] if row else None

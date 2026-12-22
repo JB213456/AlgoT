@@ -519,3 +519,21 @@ def test_repeated_suspend_audits_only_the_transition(engine):
     for _ in range(3):
         service.suspend("reconciliation discrepancy")
     assert service.suspended() and count() == before + 1
+
+
+def test_portfolio_manager_sha256_client_ids_are_accepted(tmp_path):
+    """Portfolio Manager's idempotency_id (the client ID Risk approves) is a
+    64-character sha256 hex digest; a 48-character cap rejected every order."""
+    client_id = "f" * 64
+
+    class Sha256Risk(Risk):
+        def approval(self, proposal):
+            grant = super().approval(proposal)
+            grant["approval"]["orders"][0][0] = client_id
+            return grant
+
+    broker = Broker()
+    service = ExecutionService(str(tmp_path / "orders.sqlite"), broker, Sha256Risk(), True, "paper-1")
+    service.resume()
+    assert service.submit("proposal-1", client_id)["state"] == "accepted"
+    assert broker.sent[0]["client_order_id"] == client_id

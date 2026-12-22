@@ -28,8 +28,53 @@ source today:
   (Reconciler → Portfolio Manager → Signal Aggregator → Risk Gateway →
   Execution Engine) has been verified end-to-end in paper mode (**known
   wrong as of 2026-12-20**: the Execution Engine has never placed an order.
-  It has been suspended since 2026-12-11; see "Still open (2026-12-20):
-  Execution Engine places no orders" below). Execution
+  It was suspended 2026-12-11 to 12-21, and until 2026-12-21 **nothing
+  called its `POST /v1/orders`**, so approved Risk proposals were never
+  submitted. Fixed and deployed 2026-12-21: Portfolio Manager's outbox
+  (`portfolio_manager/execution.py`, every `PORTFOLIO_OUTBOX_INTERVAL_SECONDS`
+  = 5s; Risk approvals expire after the policy's `max_approval_seconds`, 60)
+  now POSTs each approved order (`EXECUTION_URL`, `EXECUTION_API_KEY` from
+  `algot-portfolio-keys` `execution-api-key`; egress allowed in
+  `kubernetes/portfolio/networkpolicy.yaml`), records it in the
+  `execution_submissions` table and gives up after 20 failed attempts. A
+  second bug would have rejected every order anyway: Execution capped
+  `client_order_id` at 48 characters and PM's ids are 64-character sha256
+  hashes (now 64). **First order, 2026-12-21 18:16 UTC**: with Risk's kill
+  switch lifted and PM capped by env (1 symbol, 0.3%), one rebalance gave
+  `PG buy 1` (HighLow52W). Risk approved it, Execution sent a limit order,
+  and it filled at $173.13 0.9s later. Risk took the position without an
+  alert. The paper account still holds that 1 PG share. Approved proposals
+  are now also sent to Execution at once from `deliver()`, because every
+  account reconcile (~1/min) marks still-approved proposals `superseded`,
+  and the outbox ignores those. **Paper trading started 2026-12-21 ~18:55
+  UTC**: the user approved lifting the kill switch (first tripped 10:23 UTC
+  by the paper account switch; restarting Risk with a changed policy trips
+  it again, reason `policy changed`). While it is on, Risk rejects every
+  proposal as `TRADING_SUSPENDED`. To change it:
+  `POST /v1/controls` with the `operator` role, using `RISK_OPERATOR_KEY` in
+  the Risk pod (the image has no httpx; use urllib). Execution reports fills
+  only to Risk, so nothing calls PM's `POST /v1/executions`. PM's `fills`
+  table stays empty and positions show strategy `unassigned`. Proposals are
+  all-or-nothing. `MAX_SPREAD` (2%) used to be checked against the
+  IEX-only `quotes` table, where IEX's often one-sided book gave 4-11%
+  "spreads" on large caps (ABBV 474bp, LYV 1139bp; NBBO ~1-6bp), so nearly
+  every basket was rejected (the 14:00 proposal). Since 2026-12-21 the
+  Reconciler takes spreads from Alpaca's free 15-minute-delayed SIP NBBO
+  (`Alpaca.nbbo_spreads`, one `/v2/stocks/quotes/latest?feed=delayed_sip`
+  call per cycle), falling back to the table per symbol. **Risk's live
+  policy is the `algot-risk-policy` ConfigMap**, not
+  `Core/Risk_Management/policy.paper-trading.example.json` (different
+  symbols, strategies and `max_order_value`); edit the ConfigMap's JSON and
+  restart Risk. See `reports/HFT latency and speedup options.md`.)
+  **Latency settings (2026-12-21)**: aggregator worker loop 10s, rebalance
+  cooldown 30s (was 300s), outcome observation every 60s
+  (`AGGREGATOR_OBSERVATION_INTERVAL_SECONDS`); a signal expiry also triggers a
+  rebalance. `horizon_days` may be fractional (a share of a calendar day,
+  e.g. 0.05 = 72 min = a same-day exit) in `strategy_common` and the
+  aggregator's contracts; the aggregator grades those from 1Min bars, the
+  daily backtest refuses them, and `IntradayBacktest` exits them at the
+  first minute bar after the horizon. Intraday-mode strategies poll every
+  10s. Execution
   Engine is actively polling Alpaca's **paper** trading API
   (`paper-api.alpaca.markets`) and Risk Management every few seconds — this
   is a real, running, broker-connected paper-trading execution layer, not a
@@ -63,12 +108,95 @@ source today:
   OpeningRangeBreakout/IntradaySectorDispersion/EarningsGap negative in every
   variant). Minute bars start 2024-12-04; 2025-03-10 has none and 2024-12-23
   stops at 10:22 ET. The two least-bad, OrderFlowImbalance and RateShock,
-  were put on paper trading 2026-12-21 at default params (image, allowlist
-  and `*-live` Deployments, see below); the other four are in code only.
+  were put on paper 2026-12-21 and **removed the same day** (Deployments
+  deleted; still in the image and the aggregator allowlist): their evidence
+  didn't justify sharing the one paper account. None of the six is live.
   They compute features from that day's 1Min bars after the close and fill
-  at the next **open** (`runner_kit`); live, those 1Min bars come only from
+  at the next **open** (`runner_kit`); live, those 1Min bars come from
   live ingestion's REST snapshot poller (the 21:30 sync is `1Day` only),
-  ~300-365 of 390 per symbol on a normal day. The original packaging
+  ~300-365 of 390 per symbol on a normal day. Since 2026-12-21 the first 30
+  symbols of `ALPACA_SYMBOLS` (index/sector ETFs, then the largest stocks)
+  also get complete 1Min bars from the websocket, which now subscribes
+  `bars` only. Free IEX websocket: 30 slots per connection, one slot per
+  symbol per channel, except trades, which cost 3 (Alpaca adds corrections +
+  cancelErrors). That is why trades+quotes+bars only fit 6 symbols;
+  `Settings.ws_symbol_cap` enforces the budget. **Intraday mode (code only,
+  2026-12-21)**: RateShock, EarningsGap and OrderFlowImbalance also have
+  `evaluate(now)`, run at scheduled New York times by
+  `strategy_common/intraday_loop.py` (live, selected per Deployment with
+  `STRATEGY_MODE=intraday`) and backtested by `intraday_engine.py` (fill at
+  the next minute bar's open, exit at the close `horizon_days` later). The
+  same 9-variant sweep made RateShock and OrderFlowImbalance worse intraday
+  (every variant negative), so both stay in daily mode; EarningsGap went from
+  all-negative to best Sharpe 1.12 (`min_gap_vol=2.0`, 31 trades, deflated
+  Sharpe 0.13), not deployed. No Deployment sets `STRATEGY_MODE`, and the
+  intraday live loop has never run against live minute bars.
+  **Rework 2026-12-21, none passed.** Bar fixed before testing: default
+  params Sharpe > 0, deflated Sharpe >= 0.5, PBO < 0.3, >= 100 trades,
+  still profitable with all costs doubled. OrderFlowImbalance became a
+  weekly 5-session flow fade (Sharpe -1.35, fails all but trade count);
+  RateShock a daily 5-session rate catch-up with a held-name memory (0.39,
+  116 trades, fails DSR/PBO/2x cost); EarningsGap a filing-free intraday
+  gap-hold (`require_filing=False`, `min_gap_vol=2.0`: Sharpe 1.11, 349
+  trades, survives 2x cost, all 9 variants positive) failed PBO (0.73), and
+  its deflated Sharpe counting all 27 EarningsGap variants tried that day is
+  0.09; its profit is all from shorts (-0.26 correlation with SPY). Earnings
+  rows only arrive via manual sec-edgar/standard backfills (no CronJob runs
+  `market-backfill-sec-edgar`), so any filing-based strategy needs one
+  first. **Three new intraday ideas, same bar, grids fixed before testing
+  (2026-12-21), none passed** (code only, `Strategies/JumpContinuation`,
+  `HighVolumePremium`, `MarketIntradayMomentum`): JumpContinuation (trade a
+  stock's 5-min jump beyond SPY, hold 5d) Sharpe -0.95; MarketIntradayMomentum
+  (ETFs at 15:30 in the direction of close-to-10:00, hold 1d) 0.05;
+  HighVolumePremium (long stocks with 3x normal morning volume at 11:00,
+  hold 10d) 0.86 with 795 trades and all 9 variants positive, but PBO 0.83,
+  beta 0.45 (corr 0.74 with SPY) and market-neutral Sharpe 0.60 (alpha
+  t-stat 0.85; ~0 in its first year). Nothing intraday is paper-ready.
+  **Later 2026-12-21: OrderFlowImbalance, OpeningRangeBreakout,
+  IntradaySectorDispersion and JumpContinuation were deleted** (lost money;
+  since removed from the image and the aggregator allowlist). The other five got one
+  pre-registered change each (HighVolumePremium long-short on volume
+  relative to the day's median; EarningsGap gaps measured beyond SPY's;
+  MarketIntradayMomentum also requires the 15:00-15:30 move to agree;
+  SpreadShock trades only when SPY's 20d vol is above its 1y median;
+  RateShock/MarketIntradayMomentum cost 1.5bp half-spread, from IEX quotes
+  showing 0.3-1.2bp for SPY/IWM/TLT/sector SPDRs) and were then run once on
+  a holdout of 40 stocks + QQQ/DIA/SMH/EEM/EFA that no test had used.
+  None passed the bar in-sample. Holdout Sharpe: HighVolumePremium +0.41
+  (in-sample 0.33, fails 2x cost in-sample), SpreadShock +0.20 (in-sample
+  0.24), RateShock -0.80 (in-sample 0.54: overfit), MarketIntradayMomentum
+  -0.48, EarningsGap -0.86 (in-sample 0.01: its earlier profit was market
+  gap-downs). **RateShock, EarningsGap and MarketIntradayMomentum were then
+  deleted too**. What each of the seven deleted
+  strategies tried, how it scored and what to learn from it is in
+  `Strategies/RETIRED_STRATEGIES.md`. **Six paper experiments ran on paper
+  for ~1.5h on 2026-12-21 and were removed the same day, never trading** (the
+  user wants only strategies that pass the bar on paper; code kept, Deployments
+  and manifests deleted, names dropped from the aggregator allowlist; Risk's
+  live policy still lists them, harmless): HighVolumePremium,
+  SpreadShock, OvernightReversal (09:45, buy stocks that gapped down beyond
+  SPY, hold to ~15:55) and three minutes-scale strategies in one package,
+  `Strategies/FastIntraday` (`python -m fast_intraday.runner <Name>`):
+  MinuteReversal (buy a 5-min drop beyond SPY, hold 15 min), VolumeBurst
+  (buy a 1-min up-bar on 5x volume, 10 min), SectorCatchUp (after a SPY
+  jump, buy the ETFs lagging their beta, 10 min). They evaluate every
+  minute on the 30 websocket-streamed symbols (`STREAMED_SYMBOLS` in
+  `strategy_common/intraday.py`, test-checked against the ingestion
+  manifest). All six are long-only (Risk policy `allow_short: false`;
+  HighVolumePremium/SpreadShock were tested long-short) and each is capped
+  at 5% of the account by Portfolio Manager's
+  `PORTFOLIO_EXPERIMENTAL_STRATEGIES`/`_WEIGHT` (`Settings.strategy_cap`).
+  The cap mechanism stays in PM (unset now). It matters: PM annualises each signal's edge by `252 / horizon_days`, so
+  without a cap a 15-minute signal outweighs a daily one ~100x. Same-day
+  horizons exit through Signal Aggregator's expiry-triggered rebalance. A
+  replay of 2026-12-21's session: MinuteReversal would have fired 15 times,
+  VolumeBurst and SectorCatchUp never. Backtests: all but HighVolumePremium
+  lose money (RETIRED_STRATEGIES.md). A
+  second-scale HFT test (LeadLag/FlowBurst/Overshoot on 6 ETFs, real NBBO
+  fills from Alpaca's free historical SIP quotes, 250ms latency) found no
+  edge above the spread (same file). **Use SIP, not the `quotes` table, for
+  costs**: the table is IEX-only, and IEX's own book is ~60-80bp wide versus
+  a 0.2-1bp NBBO half-spread. The original packaging
   (`Strategies/docker-compose.yml`/`DEPLOYMENT.md`, one `algot/strategies`
   image, `supervisord`-managed, JSONL-file signal output only) is for local
   dev/backtesting; `DEPLOYMENT.md` does not describe the live cluster path
@@ -76,12 +204,12 @@ source today:
   On the cluster, `algot-strategies` runs two different kinds of workload
   from that same image: one-off research/validation Jobs (PBO sweeps,
   walk-forward validation — `Strategies/deployment/kubernetes/job-*.yaml`),
-  and five continuous live-signal Kubernetes Deployments
+  and three continuous live-signal Kubernetes Deployments
   (`high-low-52w-live`, `low-vol-bab-live`, `sector-reversion-live` since
-  2026-12-15; `order-flow-imbalance-live`, `rate-shock-live` since
-  2026-12-21 — manifests at
+  2026-12-15 — manifests at
   `Strategies/deployment/kubernetes/deployment-*-live.yaml`, not extended
-  to the other strategies) running `strategy_common.daemon`,
+  to the other eight original strategies) running `strategy_common.daemon`
+  (or `intraday_loop` for the intraday-mode experiments),
   which POSTs each new `Signal` straight to `Core/Signal_Aggregator`'s
   `/v1/signals/legacy` over HTTP (`AGGREGATOR_URL`/`AGGREGATOR_API_KEY`),
   which is what carries them into the paper-trading execution layer above.
@@ -133,7 +261,7 @@ source today:
   caches cleared; test `test_live_loop_sees_bars_ingested_after_startup`).
   First deployed as `algot-strategies@sha256:6d6b967c…` via `kubectl set
   image` on the three `*-live` Deployments (that image is now deleted; all
-  five run `10aa0e94…`, which includes this fix). If a live strategy reports a bar age
+  three run `334c68f2…`, which includes this fix). If a live strategy reports a bar age
   that doesn't match the newest row in `observations_bars`, suspect this
   class of bug first. On a Monday before the 21:30 UTC daily-bars job,
   "~78h old" is normal (Friday's bar exceeds the 36h limit).
@@ -157,8 +285,9 @@ source today:
   `deployment/scripts/test_registry_gc.py` (run in `reusable-security.yml`)
   covers it. An image not in the digest file and not running in any pod is
   still unprotected, so record it there or keep it running. As of
-  2026-12-21 all five `*-live` Deployments run
-  `algot-strategies@sha256:10aa0e94…`.
+  2026-12-21 all three `*-live` Deployments run
+  `algot-strategies@sha256:334c68f2…` (recorded in
+  `Strategies/deployment/image-digest.json`).
   **Fixed 2026-12-21: the aggregator's market-context/outcome reads never
   succeeded.** `worker.py`'s `MarketReader.rows` read `bars` with no
   `timeframes` filter and a 1200-row cap, so 45 days of 1Min bars tripped

@@ -350,3 +350,18 @@ def test_hedge_requires_broker_tradability_and_account_permission():
     account = account.model_copy(update={"broker_tradable_symbols": ["SPY"]})
     result = optimise(account, batch, market, metadata, request, settings)
     assert "SPY" in {t["symbol"] for t in result["targets"]}
+
+
+def test_an_experimental_strategy_is_held_to_its_own_smaller_cap():
+    from dataclasses import replace
+    account, batch, market, metadata, request, settings = fixture()
+    for opp in batch.opportunities:
+        c = opp.contributions[0]
+        c.strategy, c.horizon_days, c.bootstrap, c.sample_count = "MinuteReversal", 15 / 1440, True, 0
+    full = optimise(account, batch, market, metadata, request, settings)
+    capped = optimise(account, batch, market, metadata, request,
+                      replace(settings, experimental_strategies="MinuteReversal, Other", experimental_strategy_weight=0.03))
+    gross = lambda r: sum(abs(t["weight"]) for t in r["targets"])  # noqa: E731
+    assert full["status"] == capped["status"] == "proposed"
+    assert gross(full) > 0.05 and gross(capped) <= 0.03 + 1e-6
+    assert settings.strategy_cap("CatalystDrift") == settings.max_strategy_weight

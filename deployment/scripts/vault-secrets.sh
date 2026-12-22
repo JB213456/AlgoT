@@ -461,6 +461,7 @@ secrets = [
         "database-api-key": os.environ["DB_CLIENT_KEY"],
         "feature-api-key": os.environ["FEATURE_KEY"],
         "risk-api-key": os.environ["RISK_PORTFOLIO_KEY"],
+        "execution-api-key": os.environ["EXECUTION_API_KEY"],
     }),
     ("algot-aggregator-keys", {
         "aggregator-api-key": os.environ["AGGREGATOR_API_KEY"],

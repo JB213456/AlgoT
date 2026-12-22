@@ -177,7 +177,7 @@ def test_stale_rejected_and_legacy_endpoint():
             app.state.store.close()
     asyncio.run(run())
 
-@pytest.mark.parametrize('strategy', ['OrderFlowImbalance', 'RateShock', 'SectorReversion'])
+@pytest.mark.parametrize('strategy', ['HighLow52W', 'LowVolBAB', 'SectorReversion'])
 def test_live_strategy_names_are_accepted(strategy):
     # An unlisted name 500s the legacy POST and crashes that strategy's live cycle.
     assert signal(1, strategy=strategy).strategy == strategy

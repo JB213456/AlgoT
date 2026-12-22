@@ -185,7 +185,7 @@ class ExecutionService:
     def submit(self, proposal_id, client_id, style="limit"):
         with self.lock:
             self.verify_audit()
-            if not safe_id(proposal_id) or not safe_id(client_id, 48):
+            if not safe_id(proposal_id) or not safe_id(client_id):
                 raise ValueError("invalid proposal or client order ID")
             row = self.db.execute("SELECT * FROM orders WHERE client_id=?", (client_id,)).fetchone()
             if row:

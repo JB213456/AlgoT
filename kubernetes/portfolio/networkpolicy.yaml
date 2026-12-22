@@ -16,7 +16,7 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-core}}
           podSelector:
             matchExpressions:
-              - {key: app, operator: In, values: [algot-signal-aggregator, algot-feature-engineering, algot-risk-management]}
+              - {key: app, operator: In, values: [algot-signal-aggregator, algot-feature-engineering, algot-risk-management, algot-execution-engine]}
       ports: [{protocol: TCP, port: 8080}]
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: algot-data}}

@@ -20,6 +20,7 @@ from .contracts import (
     RebalanceRequest,
 )
 from .optimizer import InsufficientData, optimise
+from .execution import ExecutionGateway
 from .risk import RiskGateway
 from .source import Sources
 from .store import Conflict, Store
@@ -50,7 +51,7 @@ RISK = Counter("portfolio_risk_delivery_total", "Risk delivery results", ["statu
 LATENCY = Histogram("portfolio_optimisation_seconds", "Portfolio optimisation latency")
 
 
-def create_app(settings=None, sources=None, risk_gateway=None):
+def create_app(settings=None, sources=None, risk_gateway=None, execution_gateway=None):
     settings = settings or Settings.from_env()
     settings.validate()
     store = Store(settings.db_path)
@@ -58,6 +59,11 @@ def create_app(settings=None, sources=None, risk_gateway=None):
     risk = risk_gateway or (
         RiskGateway(settings.risk_url, settings.risk_api_key)
         if settings.risk_url
+        else None
+    )
+    executor = execution_gateway or (
+        ExecutionGateway(settings.execution_url, settings.execution_api_key, settings.execution_style)
+        if settings.execution_url
         else None
     )
     stop = threading.Event()
@@ -75,6 +81,13 @@ def create_app(settings=None, sources=None, risk_gateway=None):
                 risk_response=decision.model_dump(mode="json"),
             )
             RISK.labels(decision.status).inc()
+            if status == "approved" and executor:
+                # now, not at the next outbox tick: the next account reconcile
+                # supersedes every approved proposal not yet submitted
+                try:
+                    executor.dispatch_approved(store)
+                except Exception:
+                    log.exception("execution dispatch failed; the outbox retries")
             return status
         except (httpx.HTTPError, ValueError) as exc:
             store.record_risk(proposal["proposal_id"], "pending_risk", error=str(exc))
@@ -84,14 +97,24 @@ def create_app(settings=None, sources=None, risk_gateway=None):
             )
             return "pending_risk"
 
+    def outbox_cycle():
+        try:
+            if risk:
+                risk.dispatch_pending(store)
+        except Exception:
+            log.exception("risk outbox cycle failed")
+        try:
+            if executor:
+                counts = executor.dispatch_approved(store)
+                if any(counts.values()):
+                    log.info("execution outbox: %s", counts)
+        except Exception:
+            log.exception("execution outbox cycle failed")
+
     def background():
         while not stop.is_set():
-            try:
-                if risk:
-                    risk.dispatch_pending(store)
-            except Exception:
-                log.exception("risk outbox cycle failed")
-            stop.wait(30)
+            outbox_cycle()
+            stop.wait(settings.outbox_interval_seconds)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -125,6 +148,8 @@ def create_app(settings=None, sources=None, risk_gateway=None):
 
     app = FastAPI(title="AlgoT Portfolio Manager", version="1.0.0", lifespan=lifespan)
     app.state.store = store
+    app.state.outbox_cycle = outbox_cycle
+    app.state.deliver = deliver
 
     async def auth(x_api_key: str | None = Header(None)):
         if (

@@ -116,7 +116,7 @@ class AssetMetadata(StrictModel):
 class OpportunityContribution(StrictModel):
     signal_id: str
     strategy: str
-    horizon_days: int = Field(gt=0)
+    horizon_days: int | float = Field(gt=0)  # fractional = same-day hold
     calibrated_confidence_lower_bound: float = Field(ge=0, le=1)
     reliability_lower_bound: float = Field(ge=0, le=1)
     empirical_mean_return: float

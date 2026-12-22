@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import threading
+import time
 import httpx
 from .contracts import LegacySignal, MarketContextV1, OutcomeV1, SignalV1
 from .store import Store
@@ -21,14 +22,13 @@ class MarketReader:
                                                headers={'X-API-Key': key})
         self.owned = client is None
 
-    def rows(self, dataset, symbol, start, end, snapshot):
+    def rows(self, dataset, symbol, start, end, snapshot, timeframe='1Day'):
         body = {'symbols': [symbol], 'start': start.isoformat(), 'end': end.isoformat(),
                 'as_of': snapshot.isoformat(), 'dedup': 'canonical', 'limit': 1200}
         if dataset == 'bars':
-            # Every caller treats each bar as one trading day. Without this the
-            # DB's 1Min bars (~400/day) fill the 1200-row cap and every
-            # context/outcome read is deferred.
-            body['timeframes'] = ['1Day']
+            # Always one timeframe: without it the DB's 1Min bars (~400/day)
+            # fill the 1200-row cap and every context/outcome read is deferred.
+            body['timeframes'] = [timeframe]
         response = self.client.post(f'/v1/datasets/{dataset}/point-in-time', json=body)
         response.raise_for_status()
         result = response.json()['rows']
@@ -64,11 +64,14 @@ def maybe_trigger_rebalance(store, portfolio, cooldown_seconds, now):
     when a signal has arrived since the last trigger -- this coalesces every
     signal that lands between worker ticks (or during the cooldown) into a
     single /v1/rebalances call instead of one per signal."""
-    arrived = store.signal_arrived_at()
-    if arrived is None:
+    # A signal arriving or expiring both change the target portfolio; an
+    # expiry is what closes a same-day position.
+    changes = [t for t in (store.signal_arrived_at(), store.latest_expiry(now)) if t is not None]
+    if not changes:
         return
+    changed = max(changes)
     triggered = store.rebalance_triggered_at()
-    if triggered is not None and arrived <= triggered:
+    if triggered is not None and changed <= triggered:
         return
     if triggered is not None and now.timestamp() - triggered < cooldown_seconds:
         return
@@ -122,21 +125,41 @@ def _bar_time(row):
     return datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).astimezone(timezone.utc)
 
 
+def observe_intraday_signal(signal, reader, now):
+    """Same-day signal (horizon < 1 day): entry at the open of the first 1Min
+    bar starting at or after emission, exit at the close of the last bar that
+    completes by expiry."""
+    if now < signal.expires_at + timedelta(minutes=1):
+        return None
+    bars = reader.rows('bars', signal.symbol, signal.emitted_at, signal.expires_at, now, timeframe='1Min')
+    entry = next((b for b in bars if _bar_time(b) >= signal.emitted_at), None)
+    done = [b for b in bars if _bar_time(b) + timedelta(minutes=1) <= signal.expires_at]
+    if entry is None or not done or _bar_time(done[-1]) < _bar_time(entry):
+        return None
+    start, end = float(entry['open']), float(done[-1]['close'])
+    if not all(math.isfinite(v) and v > 0 for v in (start, end)):
+        return None
+    return OutcomeV1(signal_id=signal.signal_id, observed_at=now, realized_return=end / start - 1, sample='live')
+
+
 def observe_signal(signal, reader, now):
     """Return a gross directional-horizon outcome only from complete bars."""
+    if signal.horizon_days < 1:
+        return observe_intraday_signal(signal, reader, now)
+    horizon = math.ceil(signal.horizon_days)
     as_of_text = signal.provenance.get('as_of')
     start_day = datetime.fromisoformat(as_of_text).date() if as_of_text else signal.emitted_at.date()
     start = datetime.combine(start_day - timedelta(days=10), datetime.min.time(), timezone.utc)
-    end = min(now, start + timedelta(days=signal.horizon_days * 2 + 45))
+    end = min(now, start + timedelta(days=horizon * 2 + 45))
     bars = reader.rows('bars', signal.symbol, start, end, now)
     eligible = [b for b in bars if _bar_time(b).date() <= start_day]
     if not eligible:
         return None
     first = eligible[-1]
     later = [b for b in bars if _bar_time(b) > _bar_time(first)]
-    if len(later) < signal.horizon_days:
+    if len(later) < horizon:
         return None
-    last = later[signal.horizon_days - 1]
+    last = later[horizon - 1]
     first_time, last_time = _bar_time(first), _bar_time(last)
     if last_time + timedelta(days=1) > now:
         return None  # daily bar is only complete after the following UTC midnight
@@ -207,12 +230,15 @@ class Worker:
         store = Store(self.settings.db_path)
         reader = MarketReader(self.settings.market_data_url, self.settings.market_data_api_key) if self.settings.market_data_url else None
         portfolio = PortfolioManagerClient(self.settings.portfolio_manager_url, self.settings.portfolio_manager_api_key) if self.settings.portfolio_manager_url else None
+        observed_at = None
         try:
             while not self.stop.is_set():
                 try:
                     if self.settings.signal_dir:
                         log.info('signal import %s', ingest_files(self.settings.signal_dir, store))
-                    if reader:
+                    now = time.monotonic()
+                    if reader and (observed_at is None or now - observed_at >= self.settings.observation_interval_seconds):
+                        observed_at = now
                         log.info('market observation %s', observe_pending(store, reader))
                     if portfolio:
                         maybe_trigger_rebalance(store, portfolio, self.settings.rebalance_cooldown_seconds,
